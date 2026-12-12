@@ -1,7 +1,7 @@
 # Image2WebP — Design
 
 Date: 2026-12-11
-Status: awaiting owner approval
+Status: approved by owner 2026-12-12
 
 ## Intent
 
@@ -42,9 +42,12 @@ Success: on a typical builder-made page, the image bytes delivered drop sharply 
 
 ## Constraints
 
-- **Platform:** WordPress 6.7+ (6.7 added `sizes="auto"` support) and PHP 7.4+, so it runs on older shared hosts. *(My call.)*
+- **Platform (owner's decision):** PHP 8.5.12+ and WordPress 7.2+, the latest secure releases. PHP 8.5.12 (October 2026) fixed two critical remote-code-execution flaws. The plugin refuses to activate on anything older and shows a clear notice saying why. The plugin header carries `Requires PHP: 8.5.12` and `Requires at least: 7.2`.
+  - **Policy:** these minimums track the latest secure releases. When a new PHP or WordPress security release ships, the next plugin release raises the minimum to match.
+  - **Code:** it may use modern PHP freely (enums, readonly properties, typed properties, first-class callables).
+  - **Consequence:** hosts still on older PHP, including patched 8.4.x, can't run the plugin. That's accepted.
 - **License:** GPL-2.0-or-later.
-- **Encoders:** whatever the host has. Imagick is preferred and GD is the fallback. Detect WebP and AVIF support at runtime (AVIF needs Imagick built with libheif, or GD on PHP 8.1+ built with AVIF). No shell binaries such as `cwebp`, because shared hosts rarely allow them.
+- **Encoders:** whatever the host has. Imagick is preferred and GD is the fallback. Detect WebP and AVIF support at runtime (AVIF needs Imagick built with libheif, or GD built with AVIF support). No shell binaries such as `cwebp`, because shared hosts rarely allow them.
 - **Builders (owner's answer: client sites are mostly Elementor Pro):**
   - **Fully tested in v1:** current Elementor Pro and Elementor, on both older "sections and columns" pages and newer "containers" pages, plus the block editor (Gutenberg). Real-page checks run on these.
   - **"Should work" in v1:** Divi, Beaver Builder, Bricks and the new Elementor v4 editor. The delivery approach doesn't depend on any one builder. These get editor-mode detection and the generic stylesheet handling, but no real-page test sign-off until someone can test them. The README says so plainly.
