@@ -11,6 +11,7 @@ use Image2WebP\Conversion\Record;
 use Image2WebP\Delivery\Generation;
 use Image2WebP\Encoder\Capabilities;
 use Image2WebP\Encoder\EncoderFactory;
+use Image2WebP\Lifecycle;
 use Image2WebP\Queue\LoadMonitor;
 use Image2WebP\Queue\Lock;
 use Image2WebP\Queue\Queue;
@@ -412,6 +413,7 @@ final class CommandTest extends WP_UnitTestCase {
 		$this->assertSame( array_fill( 0, 30, 2 ), $this->sleeps, 'Retried every 2 seconds for 60 seconds.' );
 		$this->assertFileExists( (string) get_attached_file( $id ) . '.webp' );
 		$this->assertFalse( ( new Settings() )->paused(), 'Paused flag restored.' );
+		$this->assertNotFalse( wp_next_scheduled( Runner::HOOK ), 'The cleared run is put back.' );
 		wp_cache_delete( Lock::OPTION, 'options' );
 		$this->assertSame( 'runner', explode( ':', (string) get_option( Lock::OPTION ) )[1] );
 	}
@@ -449,5 +451,39 @@ final class CommandTest extends WP_UnitTestCase {
 		$this->assertSame( [], WP_CLI::texts( 'success' ) );
 		$this->assertFileDoesNotExist( (string) get_attached_file( $id ) . '.webp' );
 		$this->assertLessThanOrEqual( 4, count( WP_CLI::texts( 'log' ) ), 'Bounded loop.' );
+	}
+
+	public function test_cleanup_leaves_conversion_paused(): void {
+		$this->upload();
+		$this->command()->convert( [], [] );
+		WP_CLI::reset();
+
+		$this->command()->cleanup( [], [ 'yes' => true ] );
+
+		$this->assertTrue( ( new Settings() )->paused() );
+		$this->assertStringContainsString( 'Conversion is paused.', implode( "\n", WP_CLI::texts( 'success' ) ) );
+
+		// Nothing starts the job again: not the admin self-heal, not a new upload.
+		update_option( Lifecycle::FIRST_RUN, '1', true );
+		Lifecycle::self_heal();
+		$this->assertFalse( wp_next_scheduled( Runner::HOOK ) );
+
+		$new = $this->upload();
+		$result = ( new Runner( \Image2WebP\Plugin::make_converter(), new LoadMonitor( fn() => false, 4 ) ) )->run();
+		$this->assertSame( 0, $result['converted'] );
+		$this->assertFileDoesNotExist( (string) get_attached_file( $new ) . '.webp' );
+		delete_option( Lifecycle::FIRST_RUN );
+	}
+
+	public function test_cleanup_warning_also_says_paused(): void {
+		$this->upload();
+		$this->command()->convert( [], [] );
+		WP_CLI::reset();
+		add_filter( 'delete_post_metadata', static fn( $check, $object, $key ) => Record::META === $key ? false : $check, 10, 3 );
+
+		$this->command()->cleanup( [], [ 'yes' => true ] );
+
+		$this->assertTrue( ( new Settings() )->paused() );
+		$this->assertStringContainsString( 'Conversion is paused.', implode( "\n", WP_CLI::texts( 'warning' ) ) );
 	}
 }

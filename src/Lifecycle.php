@@ -12,7 +12,6 @@ namespace Image2WebP;
 use Image2WebP\Delivery\CachePurger;
 use Image2WebP\Encoder\Capabilities;
 use Image2WebP\Queue\Lock;
-use Image2WebP\Queue\Queue;
 use Image2WebP\Queue\Runner;
 
 final class Lifecycle {
@@ -20,11 +19,14 @@ final class Lifecycle {
 	/** Network activation: each site's first run waits this long, so activation never spawns N cron requests. */
 	public const NETWORK_DELAY = 60;
 
+	/** Autoloaded flag: activation scheduled a first run that has not run yet. Runner::run() deletes it. */
+	public const FIRST_RUN = 'i2w_first_run';
+
 	/**
 	 * Schedules the first conversion run, unless the site cannot convert (the admin notice explains why).
 	 *
-	 * On a network activation every site gets a delayed run; on a large network none (self_heal() schedules
-	 * each site's run the first time someone opens its dashboard).
+	 * On a network activation every site gets a delayed run. On a large network none: each site starts with
+	 * its first new upload or when an admin presses Start.
 	 *
 	 * @param bool $network_wide Network activation on multisite.
 	 */
@@ -60,22 +62,27 @@ final class Lifecycle {
 	}
 
 	/**
-	 * `admin_init`: if no run is scheduled but images are waiting (a network activation on a large network,
-	 * or a cron that ran before the plugin was active), schedule one. At most one query, and only when no
-	 * event is scheduled; never on the front end.
+	 * `admin_init`: activation's first run can be lost (a cron spawned before the plugin was active network-wide
+	 * consumes the event). While the first-run flag is set and no run is scheduled, schedule one.
+	 *
+	 * Steady state (flag gone once the runner has run): one array lookup in the autoloaded options, no query.
+	 * Never on the front end, in admin-ajax or in cron.
 	 */
 	public static function self_heal(): void {
+		$all = wp_load_alloptions();
+		if ( empty( $all[ self::FIRST_RUN ] ) ) {
+			return;
+		}
+		if ( wp_doing_ajax() || wp_doing_cron() ) {
+			return;
+		}
 		if ( false !== wp_next_scheduled( Runner::HOOK ) ) {
 			return;
 		}
-		// Autoloaded options only (no query), like Settings::avif().
-		$all = wp_load_alloptions();
 		if ( isset( $all[ Settings::PAUSED ] ) && (bool) maybe_unserialize( $all[ Settings::PAUSED ] ) ) {
 			return;
 		}
-		if ( ( new Queue() )->remaining() > 0 ) {
-			Runner::schedule();
-		}
+		Runner::schedule();
 	}
 
 	/** Clears this site's scheduled runs and its lock. */
@@ -92,6 +99,8 @@ final class Lifecycle {
 			Capabilities::cached()->supports( Format::Webp )
 		);
 		if ( [] === $problems ) {
+			update_option( self::FIRST_RUN, '1', true );
+			wp_set_option_autoload( self::FIRST_RUN, true );
 			Runner::schedule( $delay );
 		}
 	}

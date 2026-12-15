@@ -8,8 +8,9 @@ use Image2WebP\Delivery\Generation;
 use Image2WebP\Encoder\Capabilities;
 use Image2WebP\Format;
 use Image2WebP\Lifecycle;
+use Image2WebP\Plugin;
+use Image2WebP\Queue\LoadMonitor;
 use Image2WebP\Queue\Lock;
-use Image2WebP\Queue\Queue;
 use Image2WebP\Queue\Runner;
 use Image2WebP\Settings;
 use WP_UnitTestCase;
@@ -29,6 +30,7 @@ final class LifecycleTest extends WP_UnitTestCase {
 	}
 
 	public function tear_down(): void {
+		delete_option( Lifecycle::FIRST_RUN );
 		foreach ( $this->uploaded as $id ) {
 			wp_delete_attachment( $id, true );
 		}
@@ -50,6 +52,7 @@ final class LifecycleTest extends WP_UnitTestCase {
 		Lifecycle::activate();
 
 		$this->assertNotFalse( wp_next_scheduled( Runner::HOOK ) );
+		$this->assertSame( '1', wp_load_alloptions()[ Lifecycle::FIRST_RUN ] ?? null, 'Autoloaded first-run flag.' );
 	}
 
 	public function test_activate_inert_without_encoder(): void {
@@ -58,6 +61,7 @@ final class LifecycleTest extends WP_UnitTestCase {
 		Lifecycle::activate();
 
 		$this->assertFalse( wp_next_scheduled( Runner::HOOK ) );
+		$this->assertFalse( get_option( Lifecycle::FIRST_RUN ) );
 	}
 
 	public function test_deactivate_unschedules_and_purges(): void {
@@ -108,18 +112,12 @@ final class LifecycleTest extends WP_UnitTestCase {
 		$this->assertNotFalse( has_action( 'admin_init', [ Lifecycle::class, 'self_heal' ] ) );
 	}
 
-	public function test_self_heal_schedules_when_images_wait(): void {
-		$this->waitingImage();
-		$this->assertGreaterThan( 0, ( new Queue() )->remaining() );
-
-		Lifecycle::self_heal();
-
-		$this->assertNotFalse( wp_next_scheduled( Runner::HOOK ) );
+	private function setFlag(): void {
+		update_option( Lifecycle::FIRST_RUN, '1', true );
 	}
 
-	public function test_self_heal_costs_no_query_when_scheduled(): void {
+	public function test_self_heal_steady_state_costs_no_query(): void {
 		$this->waitingImage();
-		wp_schedule_single_event( time() + 500, Runner::HOOK );
 		wp_load_alloptions();
 		global $wpdb;
 		$before = $wpdb->num_queries;
@@ -127,22 +125,54 @@ final class LifecycleTest extends WP_UnitTestCase {
 		Lifecycle::self_heal();
 
 		$this->assertSame( $before, $wpdb->num_queries );
-		$this->assertSame( time() + 500, wp_next_scheduled( Runner::HOOK ), 'Existing event left alone.' );
+		$this->assertFalse( wp_next_scheduled( Runner::HOOK ), 'No flag: the job is finished or was never started.' );
 	}
 
-	public function test_self_heal_costs_one_query_and_respects_pause(): void {
-		global $wpdb;
-		wp_load_alloptions();
-		$before = $wpdb->num_queries;
-		Lifecycle::self_heal(); // Nothing waiting.
-		$this->assertLessThanOrEqual( $before + 1, $wpdb->num_queries );
-		$this->assertFalse( wp_next_scheduled( Runner::HOOK ) );
+	public function test_self_heal_reschedules_lost_first_run(): void {
+		$this->setFlag();
 
-		$this->waitingImage();
-		( new Settings() )->setPaused( true );
 		Lifecycle::self_heal();
-		$this->assertFalse( wp_next_scheduled( Runner::HOOK ), 'Paused: nothing scheduled.' );
+
+		$this->assertNotFalse( wp_next_scheduled( Runner::HOOK ) );
+	}
+
+	public function test_self_heal_leaves_existing_event(): void {
+		$this->setFlag();
+		wp_schedule_single_event( time() + 500, Runner::HOOK );
+
+		Lifecycle::self_heal();
+
+		$this->assertSame( time() + 500, wp_next_scheduled( Runner::HOOK ) );
+	}
+
+	public function test_self_heal_respects_pause(): void {
+		$this->setFlag();
+		( new Settings() )->setPaused( true );
+
+		Lifecycle::self_heal();
+
+		$this->assertFalse( wp_next_scheduled( Runner::HOOK ) );
 		delete_option( Settings::PAUSED );
+	}
+
+	public function test_self_heal_skips_ajax(): void {
+		$this->setFlag();
+		add_filter( 'wp_doing_ajax', '__return_true' );
+
+		Lifecycle::self_heal();
+
+		remove_filter( 'wp_doing_ajax', '__return_true' );
+		$this->assertFalse( wp_next_scheduled( Runner::HOOK ) );
+	}
+
+	public function test_runner_run_clears_first_run_flag(): void {
+		$this->setFlag();
+		$runner = new Runner( Plugin::make_converter(), new LoadMonitor( fn() => false, 4 ) );
+
+		$runner->run();
+
+		$this->assertArrayNotHasKey( Lifecycle::FIRST_RUN, wp_load_alloptions() );
+		$this->assertFalse( get_option( Lifecycle::FIRST_RUN ) );
 	}
 
 	/**
@@ -181,6 +211,9 @@ final class LifecycleTest extends WP_UnitTestCase {
 			restore_current_blog();
 			$this->assertNotFalse( $next, 'Site ' . $site );
 			$this->assertGreaterThanOrEqual( time() + Lifecycle::NETWORK_DELAY - 5, $next );
+			switch_to_blog( $site );
+			$this->assertSame( '1', get_option( Lifecycle::FIRST_RUN ), 'Site ' . $site );
+			restore_current_blog();
 		}
 
 		foreach ( $sites as $site ) {
@@ -222,7 +255,9 @@ final class LifecycleTest extends WP_UnitTestCase {
 
 		switch_to_blog( $other );
 		$this->assertFalse( wp_next_scheduled( Runner::HOOK ) );
+		$this->assertFalse( get_option( Lifecycle::FIRST_RUN ) );
 		restore_current_blog();
 		$this->assertFalse( wp_next_scheduled( Runner::HOOK ) );
+		$this->assertFalse( get_option( Lifecycle::FIRST_RUN ) );
 	}
 }

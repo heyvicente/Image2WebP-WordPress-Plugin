@@ -32,6 +32,7 @@ final class Cleanup {
 		'i2w_last_purge',
 		'i2w_lock',
 		'i2w_capabilities',
+		Lifecycle::FIRST_RUN,
 		self::CURSOR,
 	];
 
@@ -68,11 +69,11 @@ final class Cleanup {
 				$seen[] = $id; // A record that will not go away must not loop forever; finishRest() deletes it.
 				self::cleanAttachment( $id, $base );
 				if ( $out() ) {
-					wp_cache_flush_runtime();
+					self::flushRuntime();
 					return [] === self::recorded( 1 ) && self::finishRest( $start, $budgetSeconds, $base );
 				}
 			}
-			wp_cache_flush_runtime(); // Keeps memory flat on huge libraries (each image fills the object cache).
+			self::flushRuntime(); // Each image fills the object cache.
 		} while ( [] !== $ids );
 
 		return self::finishRest( $start, $budgetSeconds, $base );
@@ -107,14 +108,14 @@ final class Cleanup {
 				$cursor = $id;
 				if ( microtime( true ) - $start >= $budgetSeconds ) {
 					update_option( self::CURSOR, $cursor, false );
-					wp_cache_flush_runtime();
+					self::flushRuntime();
 					return false;
 				}
 			}
 			if ( [] !== $ids ) {
 				update_option( self::CURSOR, $cursor, false ); // Once per batch.
 			}
-			wp_cache_flush_runtime();
+			self::flushRuntime();
 		} while ( [] !== $ids );
 
 		foreach ( [ Record::STATE_META, Queue::UPLOADING_SINCE, Record::META ] as $key ) {
@@ -211,6 +212,13 @@ final class Cleanup {
 		delete_post_meta( $id, Record::STATE_META );
 		delete_post_meta( $id, Queue::UPLOADING_SINCE );
 		delete_post_meta( $id, Record::META );
+	}
+
+	/** Keeps memory flat on huge libraries; only where the object cache can flush its runtime part. */
+	private static function flushRuntime(): void {
+		if ( wp_cache_supports( 'flush_runtime' ) ) {
+			wp_cache_flush_runtime();
+		}
 	}
 
 	private static function isExtra( string $name ): bool {

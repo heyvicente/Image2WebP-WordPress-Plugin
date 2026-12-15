@@ -42,6 +42,8 @@ final class Command {
 	/** Cleanup steps in a row without progress before giving up. */
 	private const MAX_STALLS = 3;
 
+	private const PAUSED_NOTE = 'Conversion is paused. Turn it back on in Settings → Image2WebP, or deactivate the plugin.';
+
 	private ?Runner $runner;
 	private ?LoadMonitor $load;
 	private ?\Closure $sleep;
@@ -260,7 +262,8 @@ final class Command {
 	 * Deletes everything the plugin made: WebP and AVIF copies, extra sizes, the uploads/image2webp folder,
 	 * and all its settings, records and scheduled runs. Originals and WordPress's own sizes are never touched.
 	 *
-	 * The plugin stays active; deactivate it afterwards if you do not want new uploads converted again.
+	 * Afterwards conversion stays paused, so nothing is converted again. Turn it back on in
+	 * Settings → Image2WebP, or deactivate the plugin.
 	 *
 	 * ## OPTIONS
 	 *
@@ -290,6 +293,9 @@ final class Command {
 		for ( $waited = 0; ! $lock->acquire(); $waited += self::LOCK_RETRY ) {
 			if ( $waited >= self::LOCK_WAIT ) {
 				$settings->setPaused( $wasPaused );
+				if ( ! $wasPaused ) {
+					Runner::schedule( 60 ); // Put back the run we cleared.
+				}
 				WP_CLI::error( 'A conversion is still running, so nothing was deleted. Try again in a few minutes.' );
 				return;
 			}
@@ -318,6 +324,8 @@ final class Command {
 				}
 			}
 			$done = true;
+			// Cleanup removed every state, so the whole library looks new: keep the job paused.
+			$settings->setPaused( true );
 		} finally {
 			$lock->release();
 			if ( $done ) {
@@ -330,10 +338,10 @@ final class Command {
 
 		$left = Cleanup::remaining();
 		if ( $left > 0 ) {
-			WP_CLI::warning( sprintf( '%d image%s could not be cleaned up. Run the command again.', $left, 1 === $left ? '' : 's' ) );
+			WP_CLI::warning( sprintf( '%d image%s could not be cleaned up. Run the command again. %s', $left, 1 === $left ? '' : 's', self::PAUSED_NOTE ) );
 			return;
 		}
-		WP_CLI::success( sprintf( 'Removed the copies of %d image%s and all Image2WebP data.', $total, 1 === $total ? '' : 's' ) );
+		WP_CLI::success( sprintf( 'Removed the copies of %d image%s and all Image2WebP data. %s', $total, 1 === $total ? '' : 's', self::PAUSED_NOTE ) );
 	}
 
 	private function pause( int $seconds ): void {

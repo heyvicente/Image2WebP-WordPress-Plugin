@@ -204,7 +204,7 @@ final class CleanupTest extends WP_UnitTestCase {
 			wp_cache_delete( $option, 'options' );
 			$this->assertFalse( get_option( $option ), $option );
 		}
-		foreach ( [ 'i2w_mode', 'i2w_avif', 'i2w_paused', 'i2w_stats', 'i2w_generation', 'i2w_last_purge', 'i2w_lock', 'i2w_capabilities' ] as $option ) {
+		foreach ( [ 'i2w_mode', 'i2w_avif', 'i2w_paused', 'i2w_stats', 'i2w_generation', 'i2w_last_purge', 'i2w_lock', 'i2w_capabilities', 'i2w_first_run' ] as $option ) {
 			$this->assertContains( $option, Cleanup::OPTIONS );
 		}
 		$this->assertSame( '0', $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->options} WHERE option_name LIKE '%i2w\\_%'" ) );

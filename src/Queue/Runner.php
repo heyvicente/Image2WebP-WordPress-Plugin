@@ -11,6 +11,7 @@ namespace Image2WebP\Queue;
 
 use Image2WebP\Conversion\Converter;
 use Image2WebP\Conversion\Record;
+use Image2WebP\Lifecycle;
 use Image2WebP\Settings;
 
 class Runner {
@@ -47,6 +48,10 @@ class Runner {
 				'converted' => 0,
 				'remaining' => $this->queue->remaining(),
 			];
+		}
+
+		if ( isset( wp_load_alloptions()[ Lifecycle::FIRST_RUN ] ) ) {
+			delete_option( Lifecycle::FIRST_RUN ); // The first run happened: self-heal is no longer needed.
 		}
 
 		$gentle    = 'gentle' === $this->settings->mode();
