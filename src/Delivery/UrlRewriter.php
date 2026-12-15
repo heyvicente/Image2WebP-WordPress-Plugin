@@ -41,12 +41,14 @@ final class UrlRewriter {
 			}
 		}
 
-		// Built once. The run of path characters stops at quotes, spaces, parentheses,
-		// commas, "&" and "?"/"#", so each URL in a srcset or style is matched alone.
+		// Built once. The run of path characters is possessive (linear time, no PCRE
+		// backtracking stack) and stops at quotes, spaces, parentheses, commas, ";", "&",
+		// "?" and "#", so each URL in a srcset or style is matched alone. The callback
+		// then requires the run to END in .jpg/.jpeg/.png, which also leaves
+		// "a.jpg.webp", "a.jpg.bak" and "a.jpg/foo" untouched.
 		$this->pattern = '~(?<![\w.:/\\\\@%\~-])(?:https?:)?' . $slash . $slash
 			. preg_quote( $host, '~' ) . $path . $slash
-			. '(?:[^\s"\'<>(),&\\\\?#]|\\\\/)+'
-			. '\.(?:jpe?g|png)(?![\w%-]|\.\w)~i';
+			. '(?:[^\s"\'<>(),;&\\\\?#]++|\\\\/)++~i';
 	}
 
 	public function rewrite( string $text, Format $f = Format::Webp ): string {
@@ -57,6 +59,9 @@ final class UrlRewriter {
 			$this->pattern,
 			function ( array $m ) use ( $f ): string {
 				$url = $m[0];
+				if ( ! preg_match( '~\.(?:jpe?g|png)$~i', $url ) ) {
+					return $url;
+				}
 				$key = $f->value . "\0" . $url;
 				if ( isset( $this->memo[ $key ] ) ) {
 					return $this->memo[ $key ];

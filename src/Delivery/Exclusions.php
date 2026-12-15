@@ -15,6 +15,10 @@ namespace Image2WebP\Delivery;
  */
 final class Exclusions {
 
+	private const VOID           = array( 'img', 'source', 'input', 'br', 'hr', 'meta', 'link', 'area', 'embed', 'wbr', 'track', 'col', 'base', 'param' );
+	private const MAX_SCAN_TAGS  = 1000;
+	private const MAX_SCAN_BYTES = 524288;
+
 	// A tag with quote-aware attributes, so a ">" inside an attribute value does not end it early.
 	private const TAG = '<[a-z][^\s>/]*+(?:[^>"\']++|"[^"]*+"|\'[^\']*+\')*+>';
 
@@ -22,7 +26,7 @@ final class Exclusions {
 	 * @return array{0: string, 1: array<string,string>} Protected HTML and placeholder => original tag.
 	 */
 	public function protect( string $html ): array {
-		$meta = false !== stripos( $html, 'og:image' ) || false !== stripos( $html, 'twitter:image' ) || false !== stripos( $html, 'icon' );
+		$meta = false !== stripos( $html, 'og:image' ) || false !== stripos( $html, 'twitter:image' ) || false !== stripos( $html, 'icon' ) || false !== stripos( $html, 'msapplication-TileImage' );
 		$skip = false !== stripos( $html, 'i2w-skip' );
 		if ( ! $meta && ! $skip ) {
 			return array( $html, array() );
@@ -39,6 +43,11 @@ final class Exclusions {
 			return $placeholder;
 		};
 
+		// Skip pass first: a skipped subtree may contain meta/icon tags, and those
+		// placeholders must not end up nested inside an already-saved span.
+		if ( $skip ) {
+			$html = $this->protectSkipped( $html, $stash );
+		}
 		if ( $meta ) {
 			$html = $this->replace(
 				'~<(?:meta|link)(?=[\s/>])(?:[^>"\']++|"[^"]*+"|\'[^\']*+\')*+>~i',
@@ -46,14 +55,66 @@ final class Exclusions {
 				$html
 			);
 		}
-		if ( $skip ) {
-			$html = $this->replace(
-				'~' . self::TAG . '~i',
-				fn( array $m ): string => $this->isSkipped( $m[0] ) ? $stash( $m[0] ) : $m[0],
-				$html
-			);
-		}
 		return array( $html, $saved );
+	}
+
+	/**
+	 * Stash every element marked to skip, together with its whole subtree.
+	 *
+	 * No HTML parser: void and self-closed tags are stashed alone; others are
+	 * followed to their matching close tag by counting same-name tags. If there is
+	 * no close tag within the bound, only the opening tag is protected.
+	 *
+	 * Backgrounds that Elementor writes into its post CSS file are not covered here
+	 * (the stylesheet shadowing stage handles those).
+	 */
+	private function protectSkipped( string $html, \Closure $stash ): string {
+		$out    = '';
+		$offset = 0;
+		$last   = 0;
+		while ( preg_match( '~' . self::TAG . '~i', $html, $m, PREG_OFFSET_CAPTURE, $offset ) ) {
+			$tag   = $m[0][0];
+			$start = $m[0][1];
+			$end   = $start + strlen( $tag );
+			if ( ! $this->isSkipped( $tag ) ) {
+				$offset = $end;
+				continue;
+			}
+			$span = $end;
+			if ( ! str_ends_with( $tag, '/>' ) && preg_match( '~^<([a-z][^\s>/]*)~i', $tag, $n ) && ! in_array( strtolower( $n[1] ), self::VOID, true ) ) {
+				$span = $this->findClose( $html, $n[1], $end ) ?? $end;
+			}
+			$out   .= substr( $html, $last, $start - $last ) . $stash( substr( $html, $start, $span - $start ) );
+			$last   = $span;
+			$offset = $span;
+		}
+		return $out . substr( $html, $last );
+	}
+
+	/**
+	 * Offset just after the close tag matching an open tag that ends at $from, or null.
+	 */
+	private function findClose( string $html, string $name, int $from ): ?int {
+		$pattern = '~<(/?)' . preg_quote( $name, '~' ) . '(?=[\s/>])(?:[^>"\']++|"[^"]*+"|\'[^\']*+\')*+>~i';
+		$depth   = 1;
+		$offset  = $from;
+		$limit   = $from + self::MAX_SCAN_BYTES;
+		for ( $i = 0; $i < self::MAX_SCAN_TAGS && preg_match( $pattern, $html, $m, PREG_OFFSET_CAPTURE, $offset ); $i++ ) {
+			$pos = $m[0][1];
+			if ( $pos > $limit ) {
+				return null;
+			}
+			$offset = $pos + strlen( $m[0][0] );
+			if ( '/' === $m[1][0] ) {
+				--$depth;
+			} elseif ( ! str_ends_with( $m[0][0], '/>' ) ) {
+				++$depth;
+			}
+			if ( 0 === $depth ) {
+				return $offset;
+			}
+		}
+		return null;
 	}
 
 	/**
@@ -78,7 +139,7 @@ final class Exclusions {
 		if ( 0 === stripos( $tag, '<meta' ) ) {
 			foreach ( array( 'property', 'name' ) as $name ) {
 				$v = $this->attr( $tag, $name );
-				if ( null !== $v && preg_match( '~^\s*(?:og:image|twitter:image)~i', $v ) ) {
+				if ( null !== $v && preg_match( '~^\s*(?:og:image|twitter:image|msapplication-TileImage)~i', $v ) ) {
 					return true;
 				}
 			}

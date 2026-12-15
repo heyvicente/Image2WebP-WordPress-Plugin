@@ -51,6 +51,7 @@ final class ExclusionsTest extends TestCase {
 			'og single'     => [ "<meta property='og:image' content='$u'>" ],
 			'og upper'      => [ '<META PROPERTY="OG:IMAGE" CONTENT="' . $u . '">' ],
 			'og name'       => [ '<meta name="og:image" content="' . $u . '">' ],
+			'tile'          => [ '<meta name="msapplication-TileImage" content="' . $u . '" />' ],
 			'twitter'       => [ '<meta name="twitter:image" content="' . $u . '">' ],
 			'icon'          => [ '<link rel="icon" href="' . $u . '">' ],
 			'shortcut'      => [ '<link rel="shortcut icon" href="' . $u . '">' ],
@@ -129,5 +130,37 @@ final class ExclusionsTest extends TestCase {
 		( new Exclusions() )->protect( $html );
 		$ms = ( hrtime( true ) - $start ) / 1e6;
 		$this->assertLessThan( 1000, $ms );
+	}
+
+	private const WRAP = '<div class="elementor-element elementor-widget-image i2w-skip"><div class="elementor-widget-container"><img src="https://ex.test/wp-content/uploads/2026/12/a.jpg"></div></div>';
+
+	public function test_wrapper_subtree_skipped_but_later_image_swapped(): void {
+		$after = '<img src="' . self::URL . '">';
+		$this->assertSame( self::WRAP . str_replace( 'a.jpg', 'a.jpg.webp', $after ), $this->pipeline( self::WRAP . $after ) );
+	}
+
+	public function test_data_attribute_on_wrapper_covers_children(): void {
+		$html = '<section data-i2w-skip><p><img src="' . self::URL . '"></p></section><img src="' . self::URL . '">';
+		$this->assertSame( '<section data-i2w-skip><p><img src="' . self::URL . '"></p></section><img src="' . self::URL . '.webp">', $this->pipeline( $html ) );
+	}
+
+	public function test_nested_same_name_divs(): void {
+		$html = '<div class="i2w-skip"><div><div><img src="' . self::URL . '"></div></div><img src="' . self::URL . '"></div><img src="' . self::URL . '">';
+		$out  = $this->pipeline( $html );
+		$this->assertSame( 1, substr_count( $out, '.webp' ) );
+		$this->assertStringEndsWith( '.jpg.webp">', $out );
+	}
+
+	public function test_unclosed_wrapper_falls_back_to_tag_only(): void {
+		$html = '<div class="i2w-skip"><img src="' . self::URL . '">';
+		$this->assertSame( '<div class="i2w-skip"><img src="' . self::URL . '.webp">', $this->pipeline( $html ) );
+	}
+
+	public function test_skipped_subtree_containing_meta_and_other_skips_round_trips(): void {
+		$ex   = new Exclusions();
+		$html = '<div class="i2w-skip"><link rel="icon" href="x"><span data-i2w-skip><b>t</b></span></div><p class="i2w-skip"/><meta name="og:image" content="c"><i class="i2w-skip">a</i>';
+		[ $p, $saved ] = $ex->protect( $html );
+		$this->assertStringNotContainsString( 'i2w-skip', $p );
+		$this->assertSame( $html, $ex->restore( $p, $saved ) );
 	}
 }

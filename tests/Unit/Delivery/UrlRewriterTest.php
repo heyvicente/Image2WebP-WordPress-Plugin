@@ -204,13 +204,19 @@ final class UrlRewriterTest extends TestCase {
 		$this->assertLessThan( 250, $ms );
 	}
 
-	public function test_large_html_pathological_run_is_fast(): void {
-		$in    = 'https://ex.test/wp-content/uploads/' . str_repeat( 'a/', 250000 );
+	public function test_large_html_pathological_run_is_fast_and_real_urls_still_swapped(): void {
+		$in    = 'https://ex.test/wp-content/uploads/' . str_repeat( 'a/', 250000 ) . ' <img src="' . $this->u( 'a.jpg' ) . '">';
 		$start = hrtime( true );
 		$out   = $this->rw()->rewrite( $in );
 		$ms    = ( hrtime( true ) - $start ) / 1e6;
-		$this->assertSame( $in, $out );
+		$this->assertSame( PREG_NO_ERROR, preg_last_error() );
+		$this->assertStringEndsWith( 'a.jpg.webp">', $out );
 		$this->assertLessThan( 250, $ms );
+	}
+
+	public function test_path_after_extension_untouched(): void {
+		$in = '<a href="' . $this->u( 'a.jpg' ) . '/foo"></a>"https:\/\/ex.test\/wp-content\/uploads\/2026\/12\/a.jpg\/foo"';
+		$this->assertSame( $in, $this->rw()->rewrite( $in ) );
 	}
 
 	public function test_fifty_image_page_median_under_budget(): void {
