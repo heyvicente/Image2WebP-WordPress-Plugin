@@ -29,8 +29,9 @@ namespace Image2WebP\Sizing;
  * - `flex_direction` defaults to '' (column) for every container: `.e-con.e-flex { --flex-direction: column }`.
  *   A child of a row container needs an explicit % width (`content_width` full), else it is unknown.
  *   A child of a column container fills it unless it sets a % width. Grid containers are unknown.
- * - On a device where the parent is a row, a child (container or widget) whose `_flex_size` is `grow` or
- *   `custom` is unknown: flex sets its width. A widget with a negative left or right `_margin` is unknown.
+ * - On a device where the parent is a row, or in a section column's widget wrap (a wrapping flex row), a
+ *   child (container or widget) whose `_flex_size` is `grow` or `custom` is unknown: flex sets its width.
+ *   A widget with a negative left or right `_margin` is unknown.
  * - Widgets fill their column unless `_element_width` is `initial` with a % custom width ('inherit' is
  *   full width, 'auto' is unknown). In a row container a widget needs that custom width.
  * - Only `image` widgets are indexed. Their own `width` control in % scales the image; any other unit,
@@ -48,6 +49,7 @@ final class ElementorLayout {
 	/** Parent kinds: how a child's own width relates to its parent. */
 	private const FILL = 0; // Column, widget wrap, column-direction container: children fill it.
 	private const ROW  = 1; // Row-direction container: children need an explicit % width.
+	private const WRAP = 2; // A column's widget wrap: children fill it, but it is a wrapping flex row.
 
 	/**
 	 * The share of the content width an image widget spans on each device, or null when unknown.
@@ -240,9 +242,9 @@ final class ElementorLayout {
 				if ( 'section' === $type ) { // Inner section: fills the column.
 					self::columns( $child, $f, $boxed, $width, $depth + 2, $out );
 				} elseif ( 'widget' === $type ) {
-					self::widget( $child, $f, array( self::FILL, self::FILL, self::FILL ), $boxed, $width, $out );
+					self::widget( $child, $f, array( self::WRAP, self::WRAP, self::WRAP ), $boxed, $width, $out );
 				} elseif ( 'container' === $type ) {
-					self::child( $child, $f, array( self::FILL, self::FILL, self::FILL ), $boxed, $width, $depth + 2, $out );
+					self::child( $child, $f, array( self::WRAP, self::WRAP, self::WRAP ), $boxed, $width, $depth + 2, $out );
 				}
 			}
 		}
@@ -374,8 +376,8 @@ final class ElementorLayout {
 	}
 
 	/**
-	 * True when, on a device where the parent is a row, the element grows or has a custom flex size:
-	 * flex then decides its width.
+	 * True when, on a device where the parent is a row (or a column's widget wrap, a wrapping flex row), the
+	 * element grows or has a custom flex size: flex then decides its width.
 	 *
 	 * @param array<string,mixed>      $s
 	 * @param array{0:int,1:int,2:int} $kinds
@@ -388,7 +390,7 @@ final class ElementorLayout {
 		foreach ( array( '', '_tablet', '_mobile' ) as $i => $suffix ) {
 			$v    = $s[ '_flex_size' . $suffix ] ?? '';
 			$size = is_string( $v ) && '' !== $v ? $v : $size;
-			if ( self::ROW === $kinds[ $i ] && ( 'grow' === $size || 'custom' === $size ) ) {
+			if ( self::FILL !== $kinds[ $i ] && ( 'grow' === $size || 'custom' === $size ) ) {
 				return true;
 			}
 		}

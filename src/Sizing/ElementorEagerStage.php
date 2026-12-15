@@ -20,7 +20,8 @@ use Image2WebP\Delivery\MaskedStage;
  *   Elementor image widget (`data-widget_type="image.…"`, its id from `data-id`), when it has a srcset, is
  *   not lazy (`loading="lazy"` or a lazy-loader attribute), and is outside masked regions and <picture>.
  * - The document is the nearest `data-elementor-id` before the widget.
- * - At most MAX_EAGER eager images per page are worked out; later ones keep WordPress's `sizes`.
+ * - At most MAX_EAGER eager images with a known layout get sizes, from the first MAX_CANDIDATES eager images
+ *   of the page; later ones keep WordPress's `sizes`.
  * - A document's elements come from remember(), which keeps what Elementor rendered (already decoded, so
  *   free), else from $data, decoded at most once. Either is walked at most once per request, and only when
  *   one of its eager images needs it.
@@ -39,10 +40,14 @@ final class ElementorEagerStage implements MaskedStage {
 	private const MARKER = 'data-widget_type="image.';
 
 	/**
-	 * Eager images worked out per page, at most. Only the first few images of a page are above the fold;
-	 * later eager ones keep WordPress's `sizes`, and the cost of a page stays bounded.
+	 * Eager images given layout sizes per page, at most: only the first few images of a page are above the
+	 * fold, and later eager ones keep WordPress's `sizes`. Only images whose layout is known count, so a
+	 * header of unknown-layout logos does not use up the hero's place.
 	 */
 	public const MAX_EAGER = 10;
+
+	/** Eager candidates read per page, at most, whether their layout turns out known or not: bounds the parse. */
+	public const MAX_CANDIDATES = 40;
 
 	/**
 	 * @var array<int,array<mixed>> Post id => elements data: as Elementor rendered it, else decoded from $data.
@@ -203,7 +208,7 @@ final class ElementorEagerStage implements MaskedStage {
 		$found           = array(); // <img> offset => [tag, name, attributes, post id, widget id, attributes info].
 		$wanted          = array(); // Post id => widget ids.
 		$next            = strpos( $html, self::MARKER );
-		while ( false !== $next && count( $found ) < self::MAX_EAGER ) {
+		while ( false !== $next && count( $found ) < self::MAX_CANDIDATES ) {
 			$marker = $next;
 			$next   = strpos( $html, self::MARKER, $marker + strlen( self::MARKER ) );
 			// The first <img> after the marker and before the next one (a bounded look-ahead: a page of image
@@ -238,10 +243,14 @@ final class ElementorEagerStage implements MaskedStage {
 		}
 
 		$replace = array();
+		$sized   = 0;
 		foreach ( $found as $at => list( $tag, $name, $attrs, $post, $id, $info ) ) {
 			$fractions = $this->index( $post, $wanted[ $post ] )[ $id ] ?? null;
 			if ( null === $fractions ) {
 				continue;
+			}
+			if ( ++$sized > self::MAX_EAGER ) {
+				break;
 			}
 			$this->devices ??= null !== $this->deviceSource ? ( ( $this->deviceSource )() ?? false ) : array( self::BOXED_WIDTH, self::TABLET_MAX, self::MOBILE_MAX );
 			if ( false === $this->devices ) {

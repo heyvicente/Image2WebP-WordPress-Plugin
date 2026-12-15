@@ -151,6 +151,21 @@ final class ElementorEagerStageTest extends TestCase {
 		$this->assertStringEndsWith( str_repeat( self::widget( 'img1', self::EAGER ), 2 ) . '</div></div></div></section></div></body></html>', $out );
 	}
 
+	public function test_unknown_layouts_do_not_use_up_the_cap(): void {
+		// A header of unknown-layout logos (img11, or ids not in the data) before the hero.
+		$logos = str_repeat( self::widget( 'img11', self::EAGER ), 6 ) . str_repeat( self::widget( 'nope', self::EAGER ), 6 );
+		$out   = $this->stage()->apply( self::page( $logos . self::widget( 'img1', self::EAGER ) ) );
+		$this->assertSame( 1, substr_count( $out, 'sizes="' . self::IMG1 . '"' ), 'The hero still gets its sizes.' );
+	}
+
+	public function test_candidates_read_are_bounded(): void {
+		$unknown = str_repeat( self::widget( 'nope', self::EAGER ), ElementorEagerStage::MAX_CANDIDATES );
+		$html    = self::page( $unknown . self::widget( 'img1', self::EAGER ) );
+		$this->assertSame( $html, $this->stage()->apply( $html ), 'An image past the first MAX_CANDIDATES eager ones is not read.' );
+		$html = self::page( str_repeat( self::widget( 'nope', self::EAGER ), ElementorEagerStage::MAX_CANDIDATES - 1 ) . self::widget( 'img1', self::EAGER ) );
+		$this->assertStringContainsString( self::IMG1, $this->stage()->apply( $html ) );
+	}
+
 	public function test_look_ahead_stops_at_the_next_widget(): void {
 		// Thousands of image widgets with no <img>: each look-ahead ends at the next widget, so the page is read once.
 		$empty = str_repeat( self::widget( 'img1', '' ), 5000 );

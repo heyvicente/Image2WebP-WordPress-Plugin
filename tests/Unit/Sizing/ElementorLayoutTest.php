@@ -169,6 +169,25 @@ final class ElementorLayoutTest extends TestCase {
 		$this->assertNotNull( ElementorLayout::fractions( $column, 'i' ), 'In a column container grow changes height, not width.' );
 	}
 
+	public function test_flex_grow_in_a_column_widget_wrap_is_unknown(): void {
+		$section = static fn( array $widget, string $type = 'widget' ): array => array( array( 'id' => 's', 'elType' => 'section', 'settings' => array(), 'elements' => array( array( 'id' => 'c', 'elType' => 'column', 'settings' => array( '_column_size' => 50 ), 'elements' => array(
+			'widget' === $type
+				? array( 'id' => 'i', 'elType' => 'widget', 'widgetType' => 'image', 'settings' => $widget )
+				: array( 'id' => 'k', 'elType' => 'container', 'settings' => $widget, 'elements' => array( array( 'id' => 'i', 'elType' => 'widget', 'widgetType' => 'image', 'settings' => array() ) ) ),
+		) ) ) ) );
+		$custom = array( '_element_width' => 'initial', '_element_custom_width' => array( 'unit' => '%', 'size' => 30 ) );
+		$this->assertEqualsWithDelta( 0.15, ElementorLayout::fractions( $section( $custom ), 'i' )['desktop'], 0.001 );
+		foreach ( array( 'grow', 'custom' ) as $size ) {
+			foreach ( array( '_flex_size', '_flex_size_tablet', '_flex_size_mobile', '_flex_size_laptop' ) as $key ) {
+				$this->assertNull( ElementorLayout::fractions( $section( $custom + array( $key => $size ) ), 'i' ), "widget $key $size" );
+				$this->assertNull( ElementorLayout::fractions( $section( array( $key => $size ) ), 'i' ), "full-width widget $key $size" );
+				$this->assertNull( ElementorLayout::fractions( $section( array( $key => $size ), 'container' ), 'i' ), "container $key $size" );
+			}
+		}
+		$this->assertNotNull( ElementorLayout::fractions( $section( $custom + array( '_flex_size' => 'none' ) ), 'i' ) );
+		$this->assertNotNull( ElementorLayout::fractions( $section( array(), 'container' ), 'i' ), 'A plain container in the wrap is known.' );
+	}
+
 	public function test_negative_side_margin_is_unknown(): void {
 		$section = static fn( array $margin ): array => array( array( 'id' => 's', 'elType' => 'section', 'settings' => array(), 'elements' => array( array( 'id' => 'c', 'elType' => 'column', 'settings' => array( '_column_size' => 50 ), 'elements' => array( array( 'id' => 'i', 'elType' => 'widget', 'widgetType' => 'image', 'settings' => $margin ) ) ) ) ) );
 		$this->assertNull( ElementorLayout::fractions( $section( array( '_margin' => array( 'unit' => 'px', 'top' => '0', 'right' => '0', 'bottom' => '0', 'left' => '-40' ) ) ), 'i' ) );
