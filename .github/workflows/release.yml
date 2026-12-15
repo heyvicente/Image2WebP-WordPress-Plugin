@@ -1,0 +1,53 @@
+name: Release
+
+# Push a tag such as v0.2.0 (it must equal "v" + I2W_VERSION) to test, build and publish a release.
+# Installed sites read manifest.json from the latest release and offer image2webp.zip as an update.
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches the plugin version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: php bin/build-manifest.php "$TAG" > /dev/null
+      - name: Build the test image
+        run: docker compose build
+      - name: Install dependencies
+        run: docker compose run --rm test composer install
+      - name: Tests
+        run: docker compose run --rm test composer test
+      - name: Lint
+        run: docker compose run --rm test composer lint
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build manifest.json
+        env:
+          TAG: ${{ github.ref_name }}
+        run: php bin/build-manifest.php "$TAG" > manifest.json
+      - name: Build image2webp.zip
+        env:
+          TAG: ${{ github.ref_name }}
+        run: git archive --format=zip --prefix=image2webp/ -o image2webp.zip "$TAG"
+      - name: Check the zip holds only the plugin
+        run: bin/check-release-zip.sh image2webp.zip
+      - name: Publish the release
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$TAG" image2webp.zip manifest.json --verify-tag --generate-notes

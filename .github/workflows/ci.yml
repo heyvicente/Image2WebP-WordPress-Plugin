@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -17,3 +20,8 @@ jobs:
         run: docker compose run --rm test composer test
       - name: Lint
         run: docker compose run --rm test composer lint
+      - name: Release zip holds only the plugin
+        run: |
+          php bin/build-manifest.php > /dev/null
+          git archive --format=zip --prefix=image2webp/ -o "$RUNNER_TEMP/image2webp.zip" HEAD
+          bin/check-release-zip.sh "$RUNNER_TEMP/image2webp.zip"

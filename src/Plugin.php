@@ -17,6 +17,10 @@ final class Plugin {
 	 * Registers every hook. Later tasks add their registrations here.
 	 */
 	public static function boot(): void {
+		// Always, even when something below is missing: an update may be the fix. Hooks only; GitHub is
+		// asked only during WordPress's own update checks and the "View details" box, never for visitors.
+		( new Update\GitHubUpdater( plugin_basename( I2W_FILE ), I2W_VERSION ) )->register();
+
 		$capabilities = Capabilities::cached();
 		$problems     = Requirements::problems(
 			PHP_VERSION,
