@@ -12,10 +12,12 @@ All values are **provisional, pending owner visual confirmation** (crops in `.ca
 | `SSIM_TARGET` | 0.993 | provisional, pending owner visual confirmation |
 | `WEBP_MIN` / `WEBP_MAX` | 50 / 90 | provisional, pending owner visual confirmation |
 | `AVIF_MIN` / `AVIF_MAX` | 40 / 80 | provisional, pending owner visual confirmation |
-| `WEBP_FIXED` | 78 | provisional, pending owner visual confirmation |
-| `AVIF_FIXED` | 55 | provisional, pending owner visual confirmation |
+| `WEBP_FIXED` | 80 | provisional, pending owner visual confirmation |
+| `AVIF_FIXED` | 60 | provisional, pending owner visual confirmation |
 | `LUMA_WIDTH` | 512 | provisional, pending owner visual confirmation |
 | `MAX_ENCODES`, `REFERENCE_WIDTH`, `SMALL_WIDTH`, `SMALL_BUMP` | 6, 1024, 300, 5 | unchanged |
+
+Revision 4: `WEBP_FIXED` 78 -> 80 and `AVIF_FIXED` 55 -> 60 so the GD/fallback path sits near the tuned photo results. Visual check passed by the controller at `SSIM_TARGET` 0.993; owner confirmation still pending. The results table below was measured with the previous fixed qualities (78/55).
 
 ## Results
 

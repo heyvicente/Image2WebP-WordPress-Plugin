@@ -15,8 +15,8 @@ final class Tuning {
 	public const WEBP_MAX        = 90;
 	public const AVIF_MIN        = 40;
 	public const AVIF_MAX        = 80;
-	public const WEBP_FIXED      = 78;
-	public const AVIF_FIXED      = 55;
+	public const WEBP_FIXED      = 80;
+	public const AVIF_FIXED      = 60;
 	public const SSIM_TARGET     = 0.993;
 	public const MAX_ENCODES     = 6;
 	public const LUMA_WIDTH      = 512;
