@@ -154,6 +154,9 @@ final class Plugin {
 			static fn( string $url ): bool => (bool) apply_filters( 'i2w_skip_url', false, $url )
 		);
 		$pipeline = new Delivery\Pipeline( new Delivery\Exclusions() );
+		// Right-sizing first (priority 10): the AVIF stage then copies the new srcset and sizes into its <source>.
+		// It queries only when a page has bare uploads images, and then once (cached in the object cache).
+		$pipeline->add( new Sizing\SizesStage( (string) $uploads['baseurl'], new Sizing\AttachmentLookup() ), 10 );
 		// AVIF markup first (priority 20), so the WebP stage then swaps the URLs it leaves behind. Both reads
 		// are of options WordPress has already loaded with the autoloaded set: no database query.
 		if ( ( new Settings() )->avif() && Capabilities::cached()->supports( Format::Avif ) ) {

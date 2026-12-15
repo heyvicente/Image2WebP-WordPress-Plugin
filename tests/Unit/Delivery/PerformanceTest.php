@@ -10,6 +10,8 @@ use Image2WebP\Delivery\SiblingResolver;
 use Image2WebP\Delivery\StylesheetShadow;
 use Image2WebP\Delivery\UrlRewriter;
 use Image2WebP\Delivery\WebpStage;
+use Image2WebP\Sizing\AttachmentLookup;
+use Image2WebP\Sizing\SizesStage;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -113,6 +115,11 @@ final class PerformanceTest extends TestCase {
 			}
 		}
 
+		$none   = new class() extends AttachmentLookup {
+			public function idsFor( array $relativePaths ): array {
+				return array();
+			}
+		};
 		$filter = static fn( string $url ) => false; // Stands in for apply_filters( 'i2w_skip_url' ): one call per URL.
 		$medians = array();
 		$out     = '';
@@ -124,6 +131,8 @@ final class PerformanceTest extends TestCase {
 			$t        = hrtime( true );
 			$resolver = new SiblingResolver( self::BASE, $this->root . '/uploads' );
 			$pipeline = new Pipeline( new Exclusions() );
+			// The fixture images are not attachments: the lookup finds nothing (and, in production, is cached).
+			$pipeline->add( new SizesStage( self::BASE, $none ), 10 );
 			$rewriter = new UrlRewriter( $resolver, self::BASE, static fn( string $url ): bool => (bool) $filter( $url ) );
 			if ( $avif ) {
 				$pipeline->add( new AvifStage( $resolver, $rewriter ), 20 );

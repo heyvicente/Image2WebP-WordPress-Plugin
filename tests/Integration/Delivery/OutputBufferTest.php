@@ -161,9 +161,20 @@ final class OutputBufferTest extends WP_UnitTestCase {
 		$this->go_to( '/' );
 		wp_get_upload_dir(); // Warm the options the way any page render already has.
 		$before = $wpdb->num_queries;
-		$html   = $this->render( '<html><body><img src="' . $img . '"></body></html>' );
-		$this->assertSame( $before, $wpdb->num_queries );
+		$html   = $this->render( '<html><body><img src="' . $img . '" srcset="' . $img . ' 300w" sizes="100vw"><div style="background-image:url(' . $img . ')"></div></body></html>' );
+		$this->assertSame( $before, $wpdb->num_queries, 'No bare image: no lookup.' );
 		$this->assertStringContainsString( 'noquery.jpg.webp', $html );
+	}
+
+	public function test_bare_uploads_image_adds_at_most_one_query(): void {
+		global $wpdb;
+		$img = $this->makeConvertedImage( 'onequery.jpg' );
+		$this->go_to( '/' );
+		wp_get_upload_dir();
+		$before = $wpdb->num_queries;
+		$html   = $this->render( '<html><body><img src="' . $img . '"><img src="' . $img . '"></body></html>' );
+		$this->assertLessThanOrEqual( 1, $wpdb->num_queries - $before, 'The attachment lookup is one query, however many bare images.' );
+		$this->assertStringContainsString( 'onequery.jpg.webp', $html );
 	}
 
 	public function test_avif_on_wraps_images_with_no_database_queries(): void {

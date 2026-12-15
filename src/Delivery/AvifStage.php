@@ -41,17 +41,8 @@ use Image2WebP\Format;
  */
 final class AvifStage implements Stage {
 
-	private const LAZY = '~^data-(?:lazy-)?(?:src|srcset)$|^data-original$|^data-lazy$~i';
-
-	// Quote-aware start tag, possessive so large inputs cannot exhaust the PCRE stack. A "<" outside a quoted
-	// value ends the attempt at once, which keeps a page full of broken tags linear instead of quadratic.
-	private const TAG = '~<([a-z][^\s>/<]*+)((?:[^>"\'<]++|"[^"]*+"|\'[^\']*+\')*+)>~i';
-
-	private const ATTR = '~\G[\s/]*+([^\s"\'<>/=]++)(?:\s*+=\s*+(?:"([^"]*+)"|\'([^\']*+)\'|([^\s"\'=<>`][^\s>]*+)))?~';
-
 	private const ENTITY_QUOTE = '&quot;|&#0*34;|&#x0*22;|&apos;|&#0*39;|&#x0*27;';
 
-	private const MAX_TAG_BYTES = 16384;
 
 	public function __construct( private SiblingResolver $resolver, private UrlRewriter $rewriter ) {}
 
@@ -67,9 +58,9 @@ final class AvifStage implements Stage {
 		} while ( str_contains( $html, $token ) );
 
 		$saved = array();
-		$work  = $this->mask( $html, $token, $saved );
+		$work  = HtmlScanner::mask( $html, $token, $saved, 'i2w-av', HtmlScanner::MASKED_WITH_PICTURE );
 		$out   = preg_replace_callback(
-			self::TAG,
+			HtmlScanner::TAG,
 			function ( array $m ): string {
 				// Cheap exit for every tag that is neither an img nor carries a style attribute.
 				if ( 0 !== strcasecmp( $m[1], 'img' ) && false === stripos( $m[2], 'style' ) ) {
@@ -85,76 +76,17 @@ final class AvifStage implements Stage {
 		return array() === $saved ? $out : strtr( $out, $saved );
 	}
 
-	// ---------- masking ----------
-
-	/**
-	 * Swaps every region this stage must not look into for a comment placeholder.
-	 *
-	 * @param array<string,string> $saved
-	 */
-	private function mask( string $html, string $token, array &$saved ): string {
-		$out    = '';
-		$last   = 0;
-		$offset = 0;
-		$n      = 0;
-		while ( preg_match( '~<(?:!--|(picture|noscript|svg|template|script|style|textarea|title|math)(?=[\s/>]))~i', $html, $m, PREG_OFFSET_CAPTURE, $offset ) ) {
-			$start = $m[0][1];
-			if ( ! isset( $m[1] ) || -1 === $m[1][1] ) { // Comment.
-				$close = strpos( $html, '-->', $start + 4 );
-				$end   = false === $close ? strlen( $html ) : $close + 3;
-			} else {
-				$end = $this->elementEnd( $html, strtolower( $m[1][0] ), $start + strlen( $m[0][0] ) );
-			}
-			$placeholder           = '<!--i2w-av:' . $token . '-' . $n++ . '-->';
-			$saved[ $placeholder ] = substr( $html, $start, $end - $start );
-			$out                  .= substr( $html, $last, $start - $last ) . $placeholder;
-			$last                  = $end;
-			$offset                = $end;
-		}
-		return 0 === $last && array() === $saved ? $html : $out . substr( $html, $last );
-	}
-
-	/** Offset just after the close tag of the element opened just before $from; the end of the page when it never closes. */
-	private function elementEnd( string $html, string $name, int $from ): int {
-		$len = strlen( $html );
-		// Finish the opening tag.
-		if ( ! preg_match( '~(?:[^>"\']++|"[^"]*+"|\'[^\']*+\')*+>~A', $html, $t, 0, $from ) ) {
-			return $len;
-		}
-		$pos   = $from + strlen( $t[0] );
-		$depth = 1;
-		$nest  = 'svg' === $name || 'template' === $name;
-		$re    = $nest ? '~<(/?)' . $name . '(?=[\s/>])~i' : '~</' . $name . '(?=[\s/>])~i';
-		while ( preg_match( $re, $html, $m, PREG_OFFSET_CAPTURE, $pos ) ) {
-			$at    = $m[0][1];
-			$close = $nest ? '/' === $m[1][0] : true;
-			// Skip the rest of this tag.
-			if ( ! preg_match( '~(?:[^>"\']++|"[^"]*+"|\'[^\']*+\')*+>~A', $html, $t, 0, $at + strlen( $m[0][0] ) ) ) {
-				return $len;
-			}
-			$pos = $at + strlen( $m[0][0] ) + strlen( $t[0] );
-			if ( $close ) {
-				if ( 0 === --$depth ) {
-					return $pos;
-				}
-			} elseif ( ! str_ends_with( $t[0], '/>' ) ) {
-				++$depth;
-			}
-		}
-		return $len;
-	}
-
 	// ---------- tags ----------
 
 	private function tag( string $tag, string $name, string $attrs ): string {
 		$isImg = 'img' === $name;
-		if ( strlen( $tag ) > self::MAX_TAG_BYTES || ( ! $isImg && ( false === stripos( $attrs, 'url(' ) || false === stripos( $attrs, 'style' ) ) ) ) {
+		if ( strlen( $tag ) > HtmlScanner::MAX_TAG_BYTES || ( ! $isImg && ( false === stripos( $attrs, 'url(' ) || false === stripos( $attrs, 'style' ) ) ) ) {
 			return $tag;
 		}
 		if ( str_contains( $attrs, '<' ) ) {
 			return $tag; // Probably swallowed text after a stray quote; leave it.
 		}
-		$list = $this->parseAttrs( $attrs );
+		$list = HtmlScanner::parseAttrs( $attrs );
 
 		$style = null;
 		foreach ( $list as $a ) {
@@ -177,29 +109,6 @@ final class AvifStage implements Stage {
 		return $isImg ? $this->wrap( $tag, $list ) : $tag;
 	}
 
-	/**
-	 * @return list<array{name:string,value:?string,quote:string,vstart:int,vend:int}>
-	 */
-	private function parseAttrs( string $s ): array {
-		$list   = array();
-		$offset = 0;
-		while ( $offset < strlen( $s ) && preg_match( self::ATTR, $s, $m, PREG_OFFSET_CAPTURE, $offset ) ) {
-			$name = strtolower( $m[1][0] );
-			$next = $m[0][1] + strlen( $m[0][0] );
-			if ( isset( $m[2] ) && -1 !== $m[2][1] ) {
-				$list[] = array( 'name' => $name, 'value' => $m[2][0], 'quote' => '"', 'vstart' => $m[2][1], 'vend' => $m[2][1] + strlen( $m[2][0] ) );
-			} elseif ( isset( $m[3] ) && -1 !== $m[3][1] ) {
-				$list[] = array( 'name' => $name, 'value' => $m[3][0], 'quote' => "'", 'vstart' => $m[3][1], 'vend' => $m[3][1] + strlen( $m[3][0] ) );
-			} elseif ( isset( $m[4] ) && -1 !== $m[4][1] ) {
-				$list[] = array( 'name' => $name, 'value' => $m[4][0], 'quote' => '', 'vstart' => $m[4][1], 'vend' => $m[4][1] + strlen( $m[4][0] ) );
-			} else {
-				$list[] = array( 'name' => $name, 'value' => null, 'quote' => '', 'vstart' => $next, 'vend' => $next );
-			}
-			$offset = max( $next, $offset + 1 );
-		}
-		return $list;
-	}
-
 	// ---------- <img> ----------
 
 	/**
@@ -210,7 +119,7 @@ final class AvifStage implements Stage {
 		$srcset = null;
 		$sizes  = null;
 		foreach ( $list as $a ) {
-			if ( preg_match( self::LAZY, $a['name'] ) ) {
+			if ( preg_match( HtmlScanner::LAZY, $a['name'] ) ) {
 				return $tag; // A lazy-loader owns this image.
 			}
 			if ( 'src' === $a['name'] && null === $src ) {
