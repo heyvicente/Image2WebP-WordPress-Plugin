@@ -23,8 +23,12 @@ final class Settings {
 	}
 
 	/**
-	 * Read from the autoloaded options only, so a site that never touched the setting costs no database
-	 * query on every page (get_option() would look a missing row up). setAvif() always stores it autoloaded.
+	 * Whether AVIF delivery is switched on.
+	 *
+	 * Behaviour that differs from get_option(): this reads the autoloaded options only
+	 * (wp_load_alloptions()), so a site that never saved the setting costs no database query per page.
+	 * Consequently the `option_i2w_avif` / `pre_option_i2w_avif` filters are bypassed, and a row stored with
+	 * autoload off reads as OFF until setAvif() repairs it.
 	 */
 	public function avif(): bool {
 		$all = wp_load_alloptions();
@@ -41,6 +45,8 @@ final class Settings {
 
 	public function setAvif( bool $on ): void {
 		update_option( self::AVIF, $on ? '1' : '', true ); // Autoloaded: the front end reads it on every page.
+		// update_option() returns early when the value is unchanged and then never touches the autoload flag.
+		wp_set_option_autoload( self::AVIF, true );
 	}
 
 	public function setPaused( bool $paused ): void {

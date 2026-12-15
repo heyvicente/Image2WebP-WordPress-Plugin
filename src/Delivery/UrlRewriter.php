@@ -19,7 +19,7 @@ final class UrlRewriter {
 	private string $host;
 	private string $pattern;
 
-	/** @var array<string,string> */
+	/** @var array<string,?string> */
 	private array $memo = array();
 
 	/**
@@ -49,6 +49,24 @@ final class UrlRewriter {
 		$this->pattern = '~(?:(?<![\w./\\\\@%\~-])https?:|(?<![\w.:/\\\\@%\~-]))' . $slash . $slash
 			. preg_quote( $host, '~' ) . $path . $slash
 			. '(?:[^\s"\'<>(),;&`\\[\\]{}|\\\\?#]++|\\\\/)++~i';
+	}
+
+	/**
+	 * Sibling URL (same form as the input) for one image URL, or null: not an uploads jpg/jpeg/png, no
+	 * sibling, or kept by the skip callback. Same rules as rewrite() without the text scan.
+	 */
+	public function sibling( string $url, Format $f ): ?string {
+		$key = 's' . $f->value . "\0" . $url;
+		if ( array_key_exists( $key, $this->memo ) ) {
+			return $this->memo[ $key ];
+		}
+		$main   = substr( $url, 0, strcspn( $url, '?#' ) );
+		$result = null;
+		if ( preg_match( '~\.(?:jpe?g|png)$~i', $main ) && ( null === $this->skip || ! ( $this->skip )( str_replace( '\\/', '/', $main ) ) ) ) {
+			$result = $this->resolver->sibling( $url, $f );
+		}
+		$this->memo[ $key ] = $result;
+		return $result;
 	}
 
 	public function rewrite( string $text, Format $f = Format::Webp ): string {

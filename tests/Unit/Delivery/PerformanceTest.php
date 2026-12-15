@@ -41,7 +41,7 @@ final class PerformanceTest extends TestCase {
 
 	public function test_fifty_image_page_with_avif_under_5ms_median(): void {
 		$out = $this->run_fifty( true );
-		$this->assertGreaterThanOrEqual( 40, substr_count( $out, '<picture><source type="image/avif"' ), 'Every content image is wrapped.' );
+		$this->assertGreaterThanOrEqual( 40, substr_count( $out, '<picture style="display:contents"><source type="image/avif"' ), 'Every content image is wrapped.' );
 		$this->assertGreaterThanOrEqual( 50, substr_count( $out, 'image-set(' ), 'Inline backgrounds get image-set.' );
 	}
 

@@ -178,7 +178,7 @@ final class OutputBufferTest extends WP_UnitTestCase {
 		$before = $wpdb->num_queries;
 		$html   = $this->render( '<html><body><img src="' . $img . '" srcset="' . $img . ' 300w" sizes="100vw"><div style="background-image:url(' . $img . ')"></div></body></html>' );
 		$this->assertSame( $before, $wpdb->num_queries );
-		$this->assertStringContainsString( '<picture><source type="image/avif" srcset="' . $img . '.avif 300w" sizes="100vw"><img src="' . $img . '.webp"', $html );
+		$this->assertStringContainsString( '<picture style="display:contents"><source type="image/avif" srcset="' . $img . '.avif 300w" sizes="100vw"><img src="' . $img . '.webp"', $html );
 		$this->assertStringContainsString( ';background-image:image-set(', $html );
 	}
 
@@ -197,6 +197,18 @@ final class OutputBufferTest extends WP_UnitTestCase {
 		( new \Image2WebP\Settings() )->setAvif( false );
 		wp_cache_delete( 'alloptions', 'options' );
 		$this->assertArrayHasKey( \Image2WebP\Settings::AVIF, wp_load_alloptions( true ), 'Off is stored as a value too, so the read is a cache hit.' );
+	}
+
+	public function test_set_avif_repairs_a_row_stored_without_autoload(): void {
+		global $wpdb;
+		update_option( \Image2WebP\Settings::AVIF, '1', false );
+		wp_cache_delete( 'alloptions', 'options' );
+		$this->assertSame( 'off', $wpdb->get_var( $wpdb->prepare( "SELECT autoload FROM {$wpdb->options} WHERE option_name = %s", \Image2WebP\Settings::AVIF ) ) );
+		$settings = new \Image2WebP\Settings();
+		$this->assertFalse( $settings->avif(), 'A non-autoloaded row reads as off.' );
+		$settings->setAvif( true );
+		wp_cache_delete( 'alloptions', 'options' );
+		$this->assertTrue( ( new \Image2WebP\Settings() )->avif() );
 	}
 
 	public function test_skip_url_filter_keeps_chosen_urls_and_memo_stays_correct(): void {

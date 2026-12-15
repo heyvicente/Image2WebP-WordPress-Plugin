@@ -18,13 +18,13 @@ use Image2WebP\Format;
  * What it does, and what it deliberately leaves alone (the WebP stage still serves those):
  *
  * - An <img> whose src, or at least one srcset entry, has an AVIF sibling is wrapped in
- *   <picture><source type="image/avif" srcset="..." sizes="..."> ... </picture>. The <source> lists only
- *   the srcset entries that have AVIF siblings; the <img> tag is not touched, byte for byte.
- *   With a src but no srcset, the source is the src's AVIF.
+ *   <picture><source type="image/avif" srcset="..." sizes="..."> ... </picture>. The <source> lists every srcset candidate in order with its descriptor: the AVIF URL where a sibling exists, else the original URL
+ *   (which the WebP stage turns into WebP). The <picture> carries style="display:contents" so the img stays the
+ *   flex/grid item. The <img> tag is not touched, byte for byte. With a src but no srcset, the source is the src's AVIF.
+ * - Tags longer than 16 KB are skipped (they only get WebP).
  * - Not wrapped: an <img> with any lazy-load attribute (data-src, data-srcset, data-lazy-src,
  *   data-lazy-srcset, data-original, data-lazy). A loader swaps attributes on the <img>, but a browser
- *   would keep choosing the <source>, so wrapping would defeat the loader. Also not wrapped: an <img> that
- *   has a srcset with no AVIF entries (the browser would ignore the src's AVIF anyway), and any <img> inside
+ *   would keep choosing the <source>, so wrapping would defeat the loader. Wrapped when src has AVIF even if no srcset candidate does. Also not wrapped: any <img> inside
  *   <picture>, <noscript>, <svg> (including <foreignObject>), <template>, <script>, <style>, <textarea>,
  *   <title>, <math>, an HTML comment, or the attribute value of another tag.
  * - Inline style="" attributes: for every `background-image` declaration, the declaration is kept as it
@@ -70,7 +70,13 @@ final class AvifStage implements Stage {
 		$work  = $this->mask( $html, $token, $saved );
 		$out   = preg_replace_callback(
 			self::TAG,
-			fn( array $m ): string => $this->tag( $m[0], strtolower( $m[1] ), $m[2] ),
+			function ( array $m ): string {
+				// Cheap exit for every tag that is neither an img nor carries a style attribute.
+				if ( 0 !== strcasecmp( $m[1], 'img' ) && false === stripos( $m[2], 'style' ) ) {
+					return $m[0];
+				}
+				return $this->tag( $m[0], strtolower( $m[1] ), $m[2] );
+			},
 			$work
 		);
 		if ( null === $out ) {
@@ -216,25 +222,28 @@ final class AvifStage implements Stage {
 			}
 		}
 
-		$entries = array();
-		if ( null !== $srcset && null !== $srcset['value'] && '' !== trim( $srcset['value'] ) ) {
-			preg_match_all( '~\s*+([^\s,][^\s]*?)(?:\s++([^,\s][^,]*?))?\s*+(?:,|$)~', $srcset['value'], $mm, PREG_SET_ORDER );
+		// The source keeps every candidate of the img's srcset, in order, with its descriptor: the AVIF URL where
+		// one exists, else the original (the WebP stage swaps that to WebP; `type` only gates browser support).
+		$avifSrc = null !== $src && null !== $src['value'] ? $this->avif( $src['value'] ) : null;
+		$hasSet  = null !== $srcset && null !== $srcset['value'] && '' !== trim( $srcset['value'] );
+		if ( $hasSet ) {
+			preg_match_all( '~\s*+([^\s,][^\s]*?)(?:\s++([^,\s][^,]*?))?\s*+(?:,|$)~', (string) $srcset['value'], $mm, PREG_SET_ORDER );
+			$entries = array();
+			$any     = null !== $avifSrc;
 			foreach ( $mm as $e ) {
-				$avif = $this->avif( $e[1] );
-				if ( null !== $avif ) {
-					$entries[] = $avif . ( isset( $e[2] ) && '' !== $e[2] ? ' ' . $e[2] : '' );
-				}
+				$avif      = $this->avif( $e[1] );
+				$any       = $any || null !== $avif;
+				$entries[] = ( $avif ?? $e[1] ) . ( isset( $e[2] ) && '' !== $e[2] ? ' ' . $e[2] : '' );
 			}
-			if ( array() === $entries ) {
+			if ( ! $any || array() === $entries ) {
 				return $tag;
 			}
 			$set = implode( ', ', $entries );
 		} else {
-			$avif = null !== $src && null !== $src['value'] ? $this->avif( $src['value'] ) : null;
-			if ( null === $avif ) {
+			if ( null === $avifSrc ) {
 				return $tag;
 			}
-			$set    = $avif;
+			$set    = $avifSrc;
 			$sizes  = null;
 			$srcset = null;
 		}
@@ -245,7 +254,8 @@ final class AvifStage implements Stage {
 			$sq      = '' === $sizes['quote'] ? '"' : $sizes['quote'];
 			$source .= ' sizes=' . $sq . $sizes['value'] . $sq;
 		}
-		return '<picture>' . $source . '>' . $tag . '</picture>';
+		// display:contents drops the picture's own box, so the img stays the flex/grid item (Gallery block, Elementor v4).
+		return '<picture style="display:contents">' . $source . '>' . $tag . '</picture>';
 	}
 
 	/** The AVIF form of one uploads image URL as written in the page, or null. */
@@ -254,8 +264,7 @@ final class AvifStage implements Stage {
 		if ( '' === $url ) {
 			return null;
 		}
-		$out = $this->rewriter->rewrite( $url, Format::Avif );
-		return $out !== $url ? $out : null;
+		return $this->rewriter->sibling( $url, Format::Avif );
 	}
 
 	// ---------- inline styles ----------

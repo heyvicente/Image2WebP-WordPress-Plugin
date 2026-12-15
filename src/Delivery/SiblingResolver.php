@@ -75,15 +75,37 @@ final class SiblingResolver {
 			return null;
 		}
 
-		$real = @realpath( $this->baseDir . '/' . $rel . '.' . $ext ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a missing sibling is the normal case.
-		if ( false === $real ) {
+		// The directory is resolved once (memoised); only the file itself costs stat calls per URL.
+		$file = $rel . '.' . $ext;
+		$dir  = $this->realDir( dirname( $file ) );
+		if ( null === $dir ) {
 			return null;
 		}
-		$base = $this->realBase();
-		if ( null === $base || ! str_starts_with( $real, $base . DIRECTORY_SEPARATOR ) || ! is_file( $real ) ) {
+		$path = $dir . DIRECTORY_SEPARATOR . basename( $file );
+		if ( is_link( $path ) || ! is_file( $path ) ) { // A symlinked sibling could point outside the uploads folder.
 			return null;
 		}
 		return $main . '.' . $ext . $tail;
+	}
+
+	/** @var array<string,?string> */
+	private array $dirs = array();
+
+	/** Real path of a folder under the base directory, or null when it is missing or resolves outside it. */
+	private function realDir( string $relDir ): ?string {
+		if ( array_key_exists( $relDir, $this->dirs ) ) {
+			return $this->dirs[ $relDir ];
+		}
+		$base = $this->realBase();
+		$dir  = null;
+		if ( null !== $base ) {
+			$real = '.' === $relDir ? $base : @realpath( $this->baseDir . '/' . $relDir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a missing folder is the normal case.
+			if ( false !== $real && ( $real === $base || str_starts_with( $real, $base . DIRECTORY_SEPARATOR ) ) && is_dir( $real ) ) {
+				$dir = $real;
+			}
+		}
+		$this->dirs[ $relDir ] = $dir;
+		return $dir;
 	}
 
 	private function realBase(): ?string {

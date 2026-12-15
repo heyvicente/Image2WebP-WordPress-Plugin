@@ -73,7 +73,7 @@ final class AvifStageTest extends TestCase {
 		$img = '<img src="' . $this->u( 'a.jpg' ) . '" srcset="' . $this->u( 'a.jpg' ) . ' 800w, ' . $this->u( 'a-300x200.jpg' ) . ' 300w" sizes="(max-width: 800px) 100vw, 800px" alt="x">';
 		$out = $this->stage()->apply( $img );
 		$this->assertSame(
-			'<picture><source type="image/avif" srcset="' . $this->u( 'a.jpg.avif' ) . ' 800w, ' . $this->u( 'a-300x200.jpg.avif' ) . ' 300w" sizes="(max-width: 800px) 100vw, 800px">' . $img . '</picture>',
+			'<picture style="display:contents"><source type="image/avif" srcset="' . $this->u( 'a.jpg.avif' ) . ' 800w, ' . $this->u( 'a-300x200.jpg.avif' ) . ' 300w" sizes="(max-width: 800px) 100vw, 800px">' . $img . '</picture>',
 			$out
 		);
 	}
@@ -84,55 +84,70 @@ final class AvifStageTest extends TestCase {
 	}
 
 	public function test_existing_picture_left_alone(): void {
-		$html = '<picture><source srcset="x.webp"><img src="' . $this->u( 'a.jpg' ) . '"></picture>';
+		$html = '<picture style="display:contents"><source srcset="x.webp"><img src="' . $this->u( 'a.jpg' ) . '"></picture>';
 		$this->assertSame( $html, $this->stage()->apply( $html ) );
 	}
 
-	public function test_partial_srcset_uses_only_avif_entries(): void {
+	public function test_partial_srcset_keeps_every_candidate_with_originals_where_no_avif(): void {
 		$img = '<img src="' . $this->u( 'a.jpg' ) . '" srcset="' . $this->u( 'a.jpg' ) . ' 800w, ' . $this->u( 'c-150x150.jpg' ) . ' 150w, ' . $this->u( 'a-300x200.jpg' ) . ' 300w" sizes="100vw">';
 		$out = $this->stage()->apply( $img );
-		$this->assertStringStartsWith( '<picture><source type="image/avif" srcset="' . $this->u( 'a.jpg.avif' ) . ' 800w, ' . $this->u( 'a-300x200.jpg.avif' ) . ' 300w" sizes="100vw"><img ', $out );
-		$this->assertStringContainsString( $this->u( 'c-150x150.jpg' ) . ' 150w', $out, 'The img keeps every entry.' );
+		$this->assertStringStartsWith( '<picture style="display:contents"><source type="image/avif" srcset="' . $this->u( 'a.jpg.avif' ) . ' 800w, ' . $this->u( 'c-150x150.jpg' ) . ' 150w, ' . $this->u( 'a-300x200.jpg.avif' ) . ' 300w" sizes="100vw"><img ', $out );
 	}
 
 	public function test_src_only_uses_the_src_avif_without_sizes(): void {
 		$out = $this->stage()->apply( '<img src="' . $this->u( 'a.jpg' ) . '" sizes="100vw">' );
-		$this->assertStringStartsWith( '<picture><source type="image/avif" srcset="' . $this->u( 'a.jpg.avif' ) . '"><img ', $out );
+		$this->assertStringStartsWith( '<picture style="display:contents"><source type="image/avif" srcset="' . $this->u( 'a.jpg.avif' ) . '"><img ', $out );
 	}
 
-	public function test_srcset_entry_has_avif_but_src_does_not(): void {
+	public function test_srcset_entry_has_avif_but_src_does_not_keeps_all(): void {
 		$out = $this->stage()->apply( '<img src="' . $this->u( 'c-150x150.jpg' ) . '" srcset="' . $this->u( 'c-150x150.jpg' ) . ' 150w, ' . $this->u( 'a.jpg' ) . ' 800w">' );
-		$this->assertStringStartsWith( '<picture><source type="image/avif" srcset="' . $this->u( 'a.jpg.avif' ) . ' 800w"><img ', $out );
+		$this->assertStringStartsWith( '<picture style="display:contents"><source type="image/avif" srcset="' . $this->u( 'c-150x150.jpg' ) . ' 150w, ' . $this->u( 'a.jpg.avif' ) . ' 800w"><img ', $out );
 	}
 
-	public function test_src_with_avif_but_srcset_without_any_is_left_alone(): void {
-		$html = '<img src="' . $this->u( 'a.jpg' ) . '" srcset="' . $this->u( 'c-150x150.jpg' ) . ' 150w, ' . $this->u( 'b.png' ) . ' 200w">';
+	public function test_src_with_avif_but_srcset_without_any_is_wrapped_with_all_candidates(): void {
+		$out = $this->stage()->apply( '<img src="' . $this->u( 'a.jpg' ) . '" srcset="' . $this->u( 'c-150x150.jpg' ) . ' 150w, ' . $this->u( 'b.png' ) . ' 200w">' );
+		$this->assertStringStartsWith( '<picture style="display:contents"><source type="image/avif" srcset="' . $this->u( 'c-150x150.jpg' ) . ' 150w, ' . $this->u( 'b.png' ) . ' 200w"><img ', $out );
+	}
+
+	public function test_srcset_without_any_avif_and_src_without_avif_is_left_alone(): void {
+		$html = '<img src="' . $this->u( 'b.png' ) . '" srcset="' . $this->u( 'c-150x150.jpg' ) . ' 150w, ' . $this->u( 'b.png' ) . ' 200w">';
+		$this->assertSame( $html, $this->stage()->apply( $html ) );
+	}
+
+	public function test_pipeline_swaps_candidates_without_avif_to_webp_in_the_source(): void {
+		// c.jpg has AVIF but no WebP; a-300x200 has both; b.png has WebP only.
+		$out = $this->full( '<img src="' . $this->u( 'a.jpg' ) . '" srcset="' . $this->u( 'a.jpg' ) . ' 800w, ' . $this->u( 'b.png' ) . ' 300w">' );
+		$this->assertStringContainsString( '<source type="image/avif" srcset="' . $this->u( 'a.jpg.avif' ) . ' 800w, ' . $this->u( 'b.png.webp' ) . ' 300w">', $out );
+	}
+
+	public function test_non_lazy_data_src_such_as_woocommerce_gallery_is_not_wrapped(): void {
+		$html = '<img width="600" height="600" src="' . $this->u( 'a.jpg' ) . '" class="wp-post-image" data-src="' . $this->u( 'a.jpg' ) . '" data-large_image="' . $this->u( 'a.jpg' ) . '" srcset="' . $this->u( 'a.jpg' ) . ' 800w" sizes="100vw">';
 		$this->assertSame( $html, $this->stage()->apply( $html ) );
 	}
 
 	public function test_single_quoted_unquoted_and_uppercase(): void {
 		$sq = "<img src='" . $this->u( 'a.jpg' ) . "' srcset='" . $this->u( 'a.jpg' ) . " 800w' sizes='100vw'>";
-		$this->assertStringStartsWith( "<picture><source type=\"image/avif\" srcset='" . $this->u( 'a.jpg.avif' ) . " 800w' sizes='100vw'><img ", $this->stage()->apply( $sq ) );
+		$this->assertStringStartsWith( "<picture style=\"display:contents\"><source type=\"image/avif\" srcset='" . $this->u( 'a.jpg.avif' ) . " 800w' sizes='100vw'><img ", $this->stage()->apply( $sq ) );
 
 		$uq  = '<img src=' . $this->u( 'a.jpg' ) . ' alt=x>';
 		$out = $this->stage()->apply( $uq );
-		$this->assertSame( '<picture><source type="image/avif" srcset="' . $this->u( 'a.jpg.avif' ) . '">' . $uq . '</picture>', $out );
+		$this->assertSame( '<picture style="display:contents"><source type="image/avif" srcset="' . $this->u( 'a.jpg.avif' ) . '">' . $uq . '</picture>', $out );
 
 		$up = '<IMG SRC="' . $this->u( 'a.jpg' ) . '" ALT="">';
-		$this->assertSame( '<picture><source type="image/avif" srcset="' . $this->u( 'a.jpg.avif' ) . '">' . $up . '</picture>', $this->stage()->apply( $up ) );
+		$this->assertSame( '<picture style="display:contents"><source type="image/avif" srcset="' . $this->u( 'a.jpg.avif' ) . '">' . $up . '</picture>', $this->stage()->apply( $up ) );
 	}
 
 	public function test_original_escaping_in_urls_is_kept(): void {
 		$img = '<img src="' . $this->u( 'a.jpg' ) . '?ver=1&amp;x=2" alt="a &quot;q&quot; &amp; b">';
 		$out = $this->stage()->apply( $img );
-		$this->assertSame( '<picture><source type="image/avif" srcset="' . $this->u( 'a.jpg.avif' ) . '?ver=1&amp;x=2">' . $img . '</picture>', $out );
+		$this->assertSame( '<picture style="display:contents"><source type="image/avif" srcset="' . $this->u( 'a.jpg.avif' ) . '?ver=1&amp;x=2">' . $img . '</picture>', $out );
 		$sp = '<img src="' . str_replace( ' ', '%20', $this->u( 'my photo.jpg' ) ) . '">';
 		$this->assertStringContainsString( 'my%20photo.jpg.avif', $this->stage()->apply( $sp ) );
 	}
 
 	public function test_gt_inside_attribute_value_does_not_end_the_tag(): void {
 		$img = '<img alt="a > b" src="' . $this->u( 'a.jpg' ) . '">';
-		$this->assertSame( '<picture><source type="image/avif" srcset="' . $this->u( 'a.jpg.avif' ) . '">' . $img . '</picture>', $this->stage()->apply( $img ) );
+		$this->assertSame( '<picture style="display:contents"><source type="image/avif" srcset="' . $this->u( 'a.jpg.avif' ) . '">' . $img . '</picture>', $this->stage()->apply( $img ) );
 	}
 
 	public function test_lazy_load_images_stay_unwrapped(): void {
@@ -145,13 +160,13 @@ final class AvifStageTest extends TestCase {
 		) as $html ) {
 			$this->assertSame( $html, $this->stage()->apply( $html ), $html );
 		}
-		$this->assertStringContainsString( '<picture>', $this->stage()->apply( '<img src="' . $this->u( 'a.jpg' ) . '" data-id="5" loading="lazy">' ) );
+		$this->assertStringContainsString( '<picture style="display:contents">', $this->stage()->apply( '<img src="' . $this->u( 'a.jpg' ) . '" data-id="5" loading="lazy">' ) );
 	}
 
 	public function test_several_images_each_handled(): void {
 		$html = '<img src="' . $this->u( 'a.jpg' ) . '"><img src="' . $this->u( 'b.png' ) . '"><img src="' . $this->u( 'd.png' ) . '">';
 		$out  = $this->stage()->apply( $html );
-		$this->assertSame( 2, substr_count( $out, '<picture>' ) );
+		$this->assertSame( 2, substr_count( $out, '<picture style="display:contents">' ) );
 		$this->assertSame( 2, substr_count( $out, '</picture>' ) );
 	}
 
@@ -165,7 +180,7 @@ final class AvifStageTest extends TestCase {
 
 	public static function quietRegions(): array {
 		return array(
-			'picture'       => array( '<picture>', '</picture>' ),
+			'picture'       => array( '<picture style="display:contents">', '</picture>' ),
 			'noscript'      => array( '<noscript>', '</noscript>' ),
 			'svg'           => array( '<svg viewBox="0 0 1 1"><foreignObject>', '</foreignObject></svg>' ),
 			'template'      => array( '<template id="t">', '</template>' ),
@@ -182,13 +197,13 @@ final class AvifStageTest extends TestCase {
 	public function test_script_text_with_img_is_untouched_and_later_images_still_work(): void {
 		$script = '<script>var h = "<img src=\"' . $this->u( 'a.jpg' ) . '\">"; if (a < b) { x = \'</scr\' + \'ipt>\'; }</script>';
 		$out    = $this->stage()->apply( $script . '<img src="' . $this->u( 'a.jpg' ) . '">' );
-		$this->assertStringStartsWith( $script . '<picture>', $out );
-		$this->assertSame( 1, substr_count( $out, '<picture>' ) );
+		$this->assertStringStartsWith( $script . '<picture style="display:contents">', $out );
+		$this->assertSame( 1, substr_count( $out, '<picture style="display:contents">' ) );
 	}
 
 	public function test_svg_closed_then_image_after_it_is_wrapped(): void {
 		$out = $this->stage()->apply( '<svg><g/></svg><img src="' . $this->u( 'a.jpg' ) . '">' );
-		$this->assertStringStartsWith( '<svg><g/></svg><picture>', $out );
+		$this->assertStringStartsWith( '<svg><g/></svg><picture style="display:contents">', $out );
 	}
 
 	public function test_unclosed_noscript_masks_the_rest_of_the_page(): void {
@@ -209,8 +224,8 @@ final class AvifStageTest extends TestCase {
 	public function test_skip_marked_subtree_not_wrapped_through_the_pipeline(): void {
 		$html = '<div data-i2w-skip><img src="' . $this->u( 'a.jpg' ) . '"></div><img src="' . $this->u( 'a.jpg' ) . '">';
 		$out  = $this->full( $html );
-		$this->assertStringStartsWith( '<div data-i2w-skip><img src="' . $this->u( 'a.jpg' ) . '"></div><picture>', $out );
-		$this->assertSame( 1, substr_count( $out, '<picture>' ) );
+		$this->assertStringStartsWith( '<div data-i2w-skip><img src="' . $this->u( 'a.jpg' ) . '"></div><picture style="display:contents">', $out );
+		$this->assertSame( 1, substr_count( $out, '<picture style="display:contents">' ) );
 	}
 
 	// ---------- inline backgrounds ----------
@@ -308,7 +323,7 @@ final class AvifStageTest extends TestCase {
 	public function test_style_on_an_img_tag_works_with_the_wrapper(): void {
 		$a   = $this->u( 'a.jpg' );
 		$out = $this->stage()->apply( '<img src="' . $a . '" style="background-image:url(' . $a . ')">' );
-		$this->assertStringStartsWith( '<picture><source', $out );
+		$this->assertStringStartsWith( '<picture style="display:contents"><source', $out );
 		$this->assertStringContainsString( 'image-set(', $out );
 	}
 
@@ -322,7 +337,7 @@ final class AvifStageTest extends TestCase {
 	public function test_pipeline_with_webp_stage_gives_webp_img_inside_picture(): void {
 		$out = $this->full( '<img src="' . $this->u( 'a.jpg' ) . '" srcset="' . $this->u( 'a.jpg' ) . ' 800w, ' . $this->u( 'a-300x200.jpg' ) . ' 300w" sizes="100vw" alt="x">' );
 		$this->assertSame(
-			'<picture><source type="image/avif" srcset="' . $this->u( 'a.jpg.avif' ) . ' 800w, ' . $this->u( 'a-300x200.jpg.avif' ) . ' 300w" sizes="100vw"><img src="' . $this->u( 'a.jpg.webp' ) . '" srcset="' . $this->u( 'a.jpg.webp' ) . ' 800w, ' . $this->u( 'a-300x200.jpg.webp' ) . ' 300w" sizes="100vw" alt="x"></picture>',
+			'<picture style="display:contents"><source type="image/avif" srcset="' . $this->u( 'a.jpg.avif' ) . ' 800w, ' . $this->u( 'a-300x200.jpg.avif' ) . ' 300w" sizes="100vw"><img src="' . $this->u( 'a.jpg.webp' ) . '" srcset="' . $this->u( 'a.jpg.webp' ) . ' 800w, ' . $this->u( 'a-300x200.jpg.webp' ) . ' 300w" sizes="100vw" alt="x"></picture>',
 			$out
 		);
 	}
@@ -330,7 +345,7 @@ final class AvifStageTest extends TestCase {
 	public function test_og_image_meta_is_never_touched(): void {
 		$html = '<meta property="og:image" content="' . $this->u( 'a.jpg' ) . '"><img src="' . $this->u( 'a.jpg' ) . '">';
 		$out  = $this->full( $html );
-		$this->assertStringStartsWith( '<meta property="og:image" content="' . $this->u( 'a.jpg' ) . '"><picture>', $out );
+		$this->assertStringStartsWith( '<meta property="og:image" content="' . $this->u( 'a.jpg' ) . '"><picture style="display:contents">', $out );
 	}
 
 	public function test_pages_without_images_or_styles_pass_through(): void {
@@ -367,6 +382,6 @@ final class AvifStageTest extends TestCase {
 			}
 		}
 		$out = $this->stage()->apply( $cases[0] );
-		$this->assertSame( substr_count( $cases[0], '<img' ), substr_count( $out, '<picture>' ) );
+		$this->assertSame( substr_count( $cases[0], '<img' ), substr_count( $out, '<picture style="display:contents">' ) );
 	}
 }
