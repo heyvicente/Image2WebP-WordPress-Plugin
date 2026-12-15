@@ -224,6 +224,16 @@ final class Converter {
 		return $q;
 	}
 
+	/** Deletes temp files a crashed encode left behind; the age limit keeps a live writer safe. */
+	private function sweepOrphans( string $dest ): void {
+		$pattern = addcslashes( $dest, '*?[]{}\\' ) . '.i2w-*';
+		foreach ( glob( $pattern ) ?: [] as $orphan ) {
+			if ( is_file( $orphan ) && filemtime( $orphan ) < time() - 600 ) {
+				wp_delete_file( $orphan );
+			}
+		}
+	}
+
 	/**
 	 * @throws EncodeException When encoding fails.
 	 */
@@ -231,6 +241,7 @@ final class Converter {
 		$wasOurs   = $r->hasOutput( $filename, $format );
 		$candidate = [];
 		$unique    = bin2hex( random_bytes( 4 ) ); // Two processes never share a temp file.
+		$this->sweepOrphans( $dest );
 		try {
 			$lossy       = $dest . '.i2w-lossy-' . $unique;
 			$candidate[] = $lossy;

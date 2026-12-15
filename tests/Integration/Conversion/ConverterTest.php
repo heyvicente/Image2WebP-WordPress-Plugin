@@ -135,6 +135,22 @@ final class ConverterTest extends WP_UnitTestCase {
 		$this->assertLessThanOrEqual( Tuning::WEBP_MAX, $r->quality['webp'] );
 	}
 
+	public function test_sweeps_old_orphan_temp_files_but_not_fresh_ones(): void {
+		$id    = $this->upload( 'photo.jpg' );
+		$main  = (string) get_attached_file( $id );
+		$old   = $main . '.webp.i2w-lossy-deadbeef';
+		$fresh = $main . '.webp.i2w-lossy-cafef00d';
+		file_put_contents( $old, 'x' );
+		file_put_contents( $fresh, 'x' );
+		touch( $old, time() - 3600 );
+
+		$this->converter()->convert( $id );
+
+		$this->assertFileDoesNotExist( $old );
+		$this->assertFileExists( $fresh );
+		unlink( $fresh );
+	}
+
 	public function test_original_files_untouched(): void {
 		$id     = $this->upload( 'photo.jpg' );
 		$before = [];

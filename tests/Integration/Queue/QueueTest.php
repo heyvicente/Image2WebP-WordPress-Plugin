@@ -95,14 +95,29 @@ final class QueueTest extends WP_UnitTestCase {
 		$this->assertSame( '', get_post_meta( $id, Record::STATE_META, true ) );
 	}
 
-	public function test_stuck_upload_is_picked_up_after_an_hour(): void {
-		global $wpdb;
+	public function test_old_post_date_does_not_make_a_fresh_upload_stale(): void {
+		$id = self::factory()->attachment->create( [ 'post_mime_type' => 'image/jpeg', 'post_date' => '2019-01-01 00:00:00', 'post_date_gmt' => '2019-01-01 00:00:00' ] );
+		update_post_meta( $id, '_wp_attachment_metadata', [ 'width' => 10, 'height' => 10, 'file' => 'x.jpg', 'sizes' => [] ] );
+		( new Queue() )->markUploading( $id );
+
+		$this->assertNotContains( $id, ( new Queue() )->next( 10 ) );
+		$this->assertSame( 0, ( new Queue() )->remaining() );
+	}
+
+	public function test_stuck_upload_is_picked_up_an_hour_after_our_own_stamp(): void {
 		$id = self::factory()->attachment->create( [ 'post_mime_type' => 'image/jpeg' ] );
 		update_post_meta( $id, '_wp_attachment_metadata', [ 'width' => 10, 'height' => 10, 'file' => 'x.jpg', 'sizes' => [] ] );
-		$wpdb->update( $wpdb->posts, [ 'post_modified_gmt' => gmdate( 'Y-m-d H:i:s', time() - 7200 ) ], [ 'ID' => $id ] );
+		update_post_meta( $id, Queue::UPLOADING_SINCE, (string) ( time() - 7200 ) );
 
 		$this->assertContains( $id, ( new Queue() )->next( 10 ) );
 		$this->assertSame( 1, ( new Queue() )->remaining() );
+	}
+
+	public function test_marking_pending_removes_the_stamp(): void {
+		$id = self::factory()->attachment->create( [ 'post_mime_type' => 'image/jpeg' ] );
+		$this->assertNotSame( '', get_post_meta( $id, Queue::UPLOADING_SINCE, true ) );
+		( new Queue() )->markPending( $id );
+		$this->assertSame( '', get_post_meta( $id, Queue::UPLOADING_SINCE, true ) );
 	}
 
 	public function test_library_images_from_before_the_plugin_still_match(): void {

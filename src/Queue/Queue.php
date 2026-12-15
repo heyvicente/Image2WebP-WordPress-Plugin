@@ -16,6 +16,9 @@ final class Queue {
 	/** State of an upload whose sizes core is still making; not yet queued. */
 	public const UPLOADING = 'uploading';
 
+	/** Our own "marked uploading at" timestamp; post dates are unreliable (importers pass old ones). */
+	public const UPLOADING_SINCE = '_i2w_uploading_since';
+
 	/** An upload stuck in `uploading` this long is treated as pending (the upload was aborted). */
 	private const STUCK_AFTER = 3600;
 
@@ -43,6 +46,7 @@ final class Queue {
 		$r->state    = 'pending';
 		$r->attempts = 0;
 		$r->error    = null;
+		delete_post_meta( $id, self::UPLOADING_SINCE );
 		if ( [] !== $r->files ) {
 			$r->force = true; // Existing copies may be stale: re-encode them.
 		}
@@ -52,6 +56,7 @@ final class Queue {
 	/** Marks a brand-new image upload as not ready, until core has made all its sizes. */
 	public function markUploading( int $id ): void {
 		if ( in_array( (string) get_post_mime_type( $id ), self::MIMES, true ) ) {
+			update_post_meta( $id, self::UPLOADING_SINCE, (string) time() );
 			update_post_meta( $id, Record::STATE_META, self::UPLOADING );
 		}
 	}
@@ -114,9 +119,10 @@ final class Queue {
 		$sql = $wpdb->prepare(
 			"SELECT COUNT(*) FROM {$wpdb->posts} p
 			LEFT JOIN {$wpdb->postmeta} s ON s.post_id = p.ID AND s.meta_key = %s
+			LEFT JOIN {$wpdb->postmeta} u ON u.post_id = p.ID AND u.meta_key = %s
 			WHERE p.post_type = 'attachment' AND p.post_status = 'inherit' AND p.post_mime_type IN ($mimes)
-			AND (s.meta_value IS NULL OR s.meta_value <> %s OR p.post_modified_gmt < %s)",
-			...array_merge( [ Record::STATE_META ], self::MIMES, [ self::UPLOADING, self::stuckBefore() ] )
+			AND (s.meta_value IS NULL OR s.meta_value <> %s OR u.meta_value IS NULL OR CAST(u.meta_value AS UNSIGNED) < %d)",
+			...array_merge( [ Record::STATE_META, self::UPLOADING_SINCE ], self::MIMES, [ self::UPLOADING, self::stuckBefore() ] )
 		);
 		return (int) $wpdb->get_var( $sql ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 	}
@@ -125,7 +131,7 @@ final class Queue {
 	 * FROM/WHERE for "needs converting": no state (library from before the plugin), pending,
 	 * or an upload stuck in `uploading`; with complete metadata.
 	 *
-	 * @return array{0:string, 1:list<string>}
+	 * @return array{0:string, 1:list<string|int>}
 	 */
 	private function todo(): array {
 		global $wpdb;
@@ -133,14 +139,15 @@ final class Queue {
 		$mimes = implode( ',', array_fill( 0, count( self::MIMES ), '%s' ) );
 		$from  = "FROM {$wpdb->posts} p
 			LEFT JOIN {$wpdb->postmeta} s ON s.post_id = p.ID AND s.meta_key = %s
+			LEFT JOIN {$wpdb->postmeta} u ON u.post_id = p.ID AND u.meta_key = %s
 			INNER JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = '_wp_attachment_metadata'
 			WHERE p.post_type = 'attachment' AND p.post_status = 'inherit' AND p.post_mime_type IN ($mimes)
-			AND (s.meta_value IS NULL OR s.meta_value = 'pending' OR (s.meta_value = %s AND p.post_modified_gmt < %s))";
-		return [ $from, array_merge( [ Record::STATE_META ], self::MIMES, [ self::UPLOADING, self::stuckBefore() ] ) ];
+			AND (s.meta_value IS NULL OR s.meta_value = 'pending' OR (s.meta_value = %s AND (u.meta_value IS NULL OR CAST(u.meta_value AS UNSIGNED) < %d)))";
+		return [ $from, array_merge( [ Record::STATE_META, self::UPLOADING_SINCE ], self::MIMES, [ self::UPLOADING, self::stuckBefore() ] ) ];
 	}
 
-	private static function stuckBefore(): string {
-		return gmdate( 'Y-m-d H:i:s', time() - self::STUCK_AFTER );
+	private static function stuckBefore(): int {
+		return time() - self::STUCK_AFTER;
 	}
 
 	/** @param list<int> $ids */
