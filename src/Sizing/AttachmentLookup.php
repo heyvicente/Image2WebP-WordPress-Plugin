@@ -105,7 +105,7 @@ class AttachmentLookup {
 		$files = array_keys( $want );
 		$in    = implode( ',', array_fill( 0, count( $files ), '%s' ) );
 		$sql  = $wpdb->prepare(
-			"SELECT m.post_id, m.meta_key, m.meta_value FROM {$wpdb->postmeta} f INNER JOIN {$wpdb->postmeta} m ON m.post_id = f.post_id WHERE f.meta_key = '_wp_attached_file' AND f.meta_value IN ($in)", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			"SELECT m.post_id, m.meta_key, m.meta_value FROM {$wpdb->postmeta} f INNER JOIN {$wpdb->postmeta} m ON m.post_id = f.post_id WHERE f.meta_key = '_wp_attached_file' AND f.meta_value IN ($in) ORDER BY m.meta_id", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 			$files
 		);
 		$rows = is_string( $sql ) ? $wpdb->get_results( $sql ) : null; // phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.NotPrepared

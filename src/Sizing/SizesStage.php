@@ -68,7 +68,7 @@ class SizesStage implements Stage {
 				continue;
 			}
 			// Already has srcset and sizes and is not lazy: nothing to do, no parse needed.
-			if ( false !== stripos( $m[2][0], 'srcset' ) && false !== stripos( $m[2][0], 'sizes' ) && false === stripos( $m[2][0], 'lazy' ) ) {
+			if ( false !== stripos( $m[2][0], 'srcset=' ) && false !== stripos( $m[2][0], 'sizes=' ) && false === stripos( $m[2][0], 'lazy' ) ) {
 				continue;
 			}
 			$list = HtmlScanner::parseAttrs( $m[2][0] );
