@@ -61,14 +61,20 @@ final class Queue {
 		}
 	}
 
-	/** Sets every finished record back to pending (and forces a re-encode when asked). Returns how many. */
+	/**
+	 * Sets every finished record back to pending. With $force the copies are re-encoded and failed images are
+	 * retried too, with a fresh set of attempts ("Re-optimize all" starts every image from the beginning).
+	 * Returns how many.
+	 */
 	public function requeueAll( bool $force ): int {
 		global $wpdb;
 
 		$ids = array_map(
 			'intval',
 			(array) $wpdb->get_col(
-				$wpdb->prepare( "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s AND meta_value = %s", Record::STATE_META, 'done' )
+				$force
+					? $wpdb->prepare( "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s AND meta_value IN (%s, %s)", Record::STATE_META, 'done', 'failed' )
+					: $wpdb->prepare( "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s AND meta_value = %s", Record::STATE_META, 'done' )
 			)
 		);
 		if ( [] === $ids ) {
@@ -80,9 +86,11 @@ final class Queue {
 			foreach ( array_chunk( $ids, 200 ) as $chunk ) {
 				update_meta_cache( 'post', $chunk );
 				foreach ( $chunk as $id ) {
-					$r        = Record::load( $id );
-					$r->force = true;
-					$r->state = 'pending';
+					$r           = Record::load( $id );
+					$r->force    = true;
+					$r->state    = 'pending';
+					$r->attempts = 0;
+					$r->error    = null;
 					$r->save();
 				}
 				$this->forget( $chunk );

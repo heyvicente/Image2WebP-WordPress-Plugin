@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 namespace Image2WebP\Conversion;
 
+use Image2WebP\Delivery\CachePurger;
 use Image2WebP\Encoder\Capabilities;
 use Image2WebP\Encoder\EncodeException;
 use Image2WebP\Encoder\Encoder;
@@ -19,6 +20,9 @@ use Image2WebP\Sizing\ExtraSizes;
 final class Converter {
 
 	private const SETTLED = [ 'converted', 'kept-original', 'foreign' ];
+
+	/** A forced re-encode deleted a copy that pages were serving: purge the page caches after this image. */
+	private bool $deletedLive = false;
 
 	public function __construct(
 		private readonly Encoder $encoder,
@@ -38,7 +42,8 @@ final class Converter {
 		if ( $force ) {
 			$r->attempts = 0;
 		}
-		$r->force = false;
+		$r->force          = false;
+		$this->deletedLive = false;
 
 		$mime = (string) get_post_mime_type( $attachmentId );
 		$path = (string) get_attached_file( $attachmentId );
@@ -73,7 +78,7 @@ final class Converter {
 				$backfill = false;
 			}
 		}
-		if ( ! $backfill && ! $this->needsWork( $r, $work, $formats, $force ) ) {
+		if ( ! $backfill && ! $this->needsWork( $r, $work, $formats, $force, $dir ) ) {
 			return $this->finish( $r );
 		}
 		foreach ( array_keys( $work ) as $filename ) {
@@ -118,7 +123,7 @@ final class Converter {
 				$source = $dir . '/' . $filename;
 				$dest   = $source . '.' . $format->extension();
 				$entry  = $r->files[ $filename ][ $format->value ] ?? null;
-				if ( null !== $entry && in_array( $entry['state'], self::SETTLED, true ) && ! ( $force && 'foreign' !== $entry['state'] ) ) {
+				if ( $this->settled( $entry, $force, $dest ) ) {
 					continue;
 				}
 
@@ -155,10 +160,28 @@ final class Converter {
 			}
 		}
 
+		if ( $this->deletedLive ) {
+			$this->deletedLive = false;
+			CachePurger::maybePurge( true ); // Cached pages point at the deleted copy; once per image, not per file.
+		}
 		if ( [] !== $failures ) {
 			return $this->fail( $r, $failures[0] );
 		}
 		return $this->finish( $r );
+	}
+
+	/**
+	 * Whether a file needs no work in this run. Another optimiser's copy ("foreign") is left alone only while
+	 * it is still there: once it is gone, the file gets our own copy (one stat, during conversion only).
+	 *
+	 * @param array{state:string, bytes:int, source_bytes:int}|null $entry
+	 */
+	private function settled( ?array $entry, bool $force, string $dest ): bool {
+		$state = $entry['state'] ?? null;
+		if ( 'foreign' === $state ) {
+			return file_exists( $dest );
+		}
+		return in_array( $state, self::SETTLED, true ) && ! $force;
 	}
 
 	/**
@@ -265,6 +288,7 @@ final class Converter {
 			if ( $bytes >= $sourceBytes ) {
 				if ( $wasOurs && is_file( $dest ) ) {
 					wp_delete_file( $dest );
+					$this->deletedLive = true;
 				}
 				$r->files[ $filename ][ $format->value ] = [
 					'state'        => 'kept-original',
@@ -299,11 +323,11 @@ final class Converter {
 	 * @param array<string,int> $work
 	 * @param list<Format>      $formats
 	 */
-	private function needsWork( Record $r, array $work, array $formats, bool $force ): bool {
+	private function needsWork( Record $r, array $work, array $formats, bool $force, string $dir ): bool {
 		foreach ( $formats as $format ) {
 			foreach ( array_keys( $work ) as $filename ) {
 				$entry = $r->files[ $filename ][ $format->value ] ?? null;
-				if ( null === $entry || ! in_array( $entry['state'], self::SETTLED, true ) || ( $force && 'foreign' !== $entry['state'] ) ) {
+				if ( ! $this->settled( $entry, $force, $dir . '/' . $filename . '.' . $format->extension() ) ) {
 					return true;
 				}
 			}

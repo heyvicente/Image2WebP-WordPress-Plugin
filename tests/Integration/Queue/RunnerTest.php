@@ -415,4 +415,37 @@ final class RunnerTest extends WP_UnitTestCase {
 		$this->assertSame( $before + 1, did_action( 'i2w_batch_done' ) );
 		$this->assertSame( [ 2, 0 ], $seen );
 	}
+
+	public function test_a_crash_after_the_converter_counted_the_attempt_counts_once(): void {
+		$id    = $this->upload();
+		$fired = false;
+		// The converter saves the counted attempt before encoding; the crash comes right after that save.
+		add_action(
+			'updated_post_meta',
+			static function ( $meta_id, $object_id, $key, $value ) use ( $id, &$fired ): void {
+				if ( ! $fired && (int) $object_id === $id && Record::META === $key && 1 === ( $value['attempts'] ?? null ) ) {
+					$fired = true;
+					throw new \RuntimeException( 'fatal mid-encode' );
+				}
+			},
+			10,
+			4
+		);
+
+		$this->assertFalse( $this->runner()->processOne( $id ) );
+
+		$this->assertTrue( $fired );
+		$this->assertSame( 1, Record::load( $id )->attempts, 'One try, one attempt.' );
+		$this->assertSame( 'pending', Record::load( $id )->state );
+	}
+
+	public function test_record_crash_without_a_prior_count_still_counts(): void {
+		$id = $this->upload();
+		Runner::recordCrash( $id, new \RuntimeException( 'boom' ) );
+		$this->assertSame( 1, Record::load( $id )->attempts );
+		Runner::recordCrash( $id, new \RuntimeException( 'boom' ), 0 );
+		$this->assertSame( 1, Record::load( $id )->attempts, 'Already counted since the prior read.' );
+		Runner::recordCrash( $id, new \RuntimeException( 'boom' ), 1 );
+		$this->assertSame( 2, Record::load( $id )->attempts );
+	}
 }

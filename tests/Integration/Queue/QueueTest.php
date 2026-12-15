@@ -81,6 +81,32 @@ final class QueueTest extends WP_UnitTestCase {
 		$this->assertTrue( $after->force );
 	}
 
+	public function test_requeue_all_force_retries_failed_images_from_the_start(): void {
+		$a           = $this->attachment();
+		$r           = new Record( $a );
+		$r->state    = 'failed';
+		$r->attempts = Record::MAX_ATTEMPTS;
+		$r->error    = 'boom';
+		$r->save();
+
+		$this->assertSame( 1, ( new Queue() )->requeueAll( true ) );
+
+		$after = Record::load( $a );
+		$this->assertSame( 'pending', $after->state );
+		$this->assertTrue( $after->force );
+		$this->assertSame( 0, $after->attempts );
+		$this->assertNull( $after->error );
+		$this->assertContains( $a, ( new Queue() )->next( 10 ) );
+	}
+
+	public function test_requeue_all_without_force_leaves_failed_images(): void {
+		$a = $this->attachment();
+		update_post_meta( $a, Record::STATE_META, 'failed' );
+
+		$this->assertSame( 0, ( new Queue() )->requeueAll( false ) );
+		$this->assertSame( 'failed', Record::load( $a )->state );
+	}
+
 	public function test_new_image_upload_waits_until_core_finishes_sizes(): void {
 		$id = self::factory()->attachment->create( [ 'post_mime_type' => 'image/jpeg' ] );
 		update_post_meta( $id, '_wp_attachment_metadata', [ 'width' => 10, 'height' => 10, 'file' => 'x.jpg', 'sizes' => [] ] );

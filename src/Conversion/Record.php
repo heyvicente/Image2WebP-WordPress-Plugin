@@ -97,8 +97,9 @@ final class Record {
 				continue; // Records hold basenames only; anything else is not ours to touch.
 			}
 			foreach ( $formats as $value => $entry ) {
-				if ( 'converted' === ( $entry['state'] ?? null ) ) {
-					$paths[] = $dir . '/' . $filename . '.' . $value;
+				$format = Format::tryFrom( (string) $value );
+				if ( null !== $format && 'converted' === ( $entry['state'] ?? null ) ) {
+					$paths[] = $dir . '/' . $filename . '.' . $format->extension();
 				}
 			}
 		}

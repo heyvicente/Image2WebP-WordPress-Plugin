@@ -112,10 +112,12 @@ class Runner {
 	 * so a poisoned image ends up failed instead of retried forever. Shared with the WP-CLI commands.
 	 */
 	public function processOne( int $id ): bool {
+		$prior = null;
 		try {
+			$prior = Record::load( $id )->attempts;
 			return 'done' === $this->converter->convert( $id )->state;
 		} catch ( \Throwable $e ) {
-			self::recordCrash( $id, $e );
+			self::recordCrash( $id, $e, $prior );
 			return false;
 		}
 	}
@@ -141,11 +143,18 @@ class Runner {
 		return min( 20, max( 1, intdiv( $max, 2 ) ) );
 	}
 
-	/** Counts a thrown exception as an attempt, so a poisoned image ends up failed instead of retried forever. */
-	public static function recordCrash( int $id, \Throwable $e ): void {
+	/**
+	 * Counts a thrown exception as an attempt, so a poisoned image ends up failed instead of retried forever.
+	 *
+	 * @param int|null $prior The stored attempts read before the try. When the count has moved since, the
+	 *                        Converter already counted this try: only the error is recorded.
+	 */
+	public static function recordCrash( int $id, \Throwable $e, ?int $prior = null ): void {
 		try {
 			$r = Record::load( $id );
-			++$r->attempts;
+			if ( null === $prior || $r->attempts === $prior ) {
+				++$r->attempts;
+			}
 			$r->error = $e->getMessage();
 			$r->state = $r->attempts >= Record::MAX_ATTEMPTS ? 'failed' : 'pending';
 			$r->save();

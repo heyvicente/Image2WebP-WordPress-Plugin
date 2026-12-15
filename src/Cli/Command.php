@@ -234,7 +234,7 @@ final class Command {
 	}
 
 	/**
-	 * Marks every converted image to be converted again from scratch.
+	 * Marks every converted image, and every image that failed, to be converted again from scratch.
 	 *
 	 * Use this after changing settings or encoders. Nothing is converted here; run
 	 * `wp image2webp convert --all` afterwards. Originals are never touched.

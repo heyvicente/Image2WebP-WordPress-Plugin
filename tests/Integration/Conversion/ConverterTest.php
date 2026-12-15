@@ -465,4 +465,107 @@ final class ConverterTest extends WP_UnitTestCase {
 		$this->assertSame( 'done', $r->state );
 		$this->assertNull( $r->error );
 	}
+
+	/** Converts the image with another optimiser's copy of its main file in place, then that copy goes. */
+	private function foreignThatDisappears(): array {
+		$id      = $this->upload( 'photo.jpg' );
+		$main    = basename( (string) get_attached_file( $id ) );
+		$foreign = $this->dir( $id ) . "/$main.webp";
+		file_put_contents( $foreign, 'made by another optimiser' );
+		$this->assertSame( 'foreign', $this->converter( false )->convert( $id )->files[ $main ]['webp']['state'] );
+		unlink( $foreign ); // The other optimiser was turned off and removed its copies.
+		return [ $id, $main, $foreign ];
+	}
+
+	public function test_forced_run_converts_a_foreign_copy_that_disappeared(): void {
+		[ $id, $main, $foreign ] = $this->foreignThatDisappears();
+		$r        = Record::load( $id );
+		$r->force = true;
+		$r->save();
+
+		$r = $this->converter( false )->convert( $id );
+
+		$this->assertSame( 'converted', $r->files[ $main ]['webp']['state'] );
+		$this->assertFileExists( $foreign );
+		$this->assertContains( $foreign, $r->ourFiles( $this->dir( $id ) ) );
+	}
+
+	public function test_pending_run_converts_a_foreign_copy_that_disappeared(): void {
+		[ $id, $main, $foreign ] = $this->foreignThatDisappears();
+		$r        = Record::load( $id );
+		$r->state = 'pending';
+		$r->save();
+
+		$r = $this->converter( false )->convert( $id );
+
+		$this->assertSame( 'converted', $r->files[ $main ]['webp']['state'] );
+		$this->assertFileExists( $foreign );
+	}
+
+	public function test_foreign_copy_still_in_place_stays_foreign_on_a_forced_run(): void {
+		$id      = $this->upload( 'photo.jpg' );
+		$main    = basename( (string) get_attached_file( $id ) );
+		$foreign = $this->dir( $id ) . "/$main.webp";
+		file_put_contents( $foreign, 'made by another optimiser' );
+		$this->converter( false )->convert( $id );
+		$r        = Record::load( $id );
+		$r->force = true;
+		$r->save();
+
+		$r = $this->converter( false )->convert( $id );
+
+		$this->assertSame( 'foreign', $r->files[ $main ]['webp']['state'] );
+		$this->assertSame( 'made by another optimiser', file_get_contents( $foreign ) );
+	}
+
+	public function test_forced_reencode_that_keeps_the_original_purges_page_caches_once(): void {
+		$id   = $this->upload( 'photo.jpg' );
+		$main = basename( (string) get_attached_file( $id ) );
+		$this->converter( false )->convert( $id );
+		$this->assertFileExists( $this->dir( $id ) . "/$main.webp" );
+		update_option( \Image2WebP\Delivery\CachePurger::OPTION, time(), false ); // Just purged: a throttled purge would wait.
+		$purged = 0;
+		add_action(
+			'i2w_purge_caches_done',
+			static function () use ( &$purged ): void {
+				++$purged;
+			}
+		);
+		$r        = Record::load( $id );
+		$r->force = true;
+		$r->save();
+		$bigger = new class( $this->spy ) implements Encoder {
+			public function __construct( private readonly Encoder $inner ) {}
+			public function encode( string $source, string $dest, Format $format, int $quality, bool $lossless = false ): int {
+				$this->inner->encode( $source, $dest, $format, $quality, $lossless );
+				return PHP_INT_MAX; // Larger than the original: the original is kept.
+			}
+			public function luma( string $file, int $width ): array {
+				return $this->inner->luma( $file, $width );
+			}
+			public function dimensions( string $file ): array {
+				return $this->inner->dimensions( $file );
+			}
+		};
+
+		$r = ( new Converter( $bigger, $this->caps, null ) )->convert( $id );
+
+		$this->assertSame( 'kept-original', $r->files[ $main ]['webp']['state'] );
+		$this->assertFileDoesNotExist( $this->dir( $id ) . "/$main.webp" );
+		$this->assertSame( 1, $purged, 'Cached pages served the deleted copy: purged at once, and once per image.' );
+		remove_all_actions( 'i2w_purge_caches_done' );
+	}
+
+	public function test_first_run_that_keeps_the_original_does_not_purge(): void {
+		$purged = 0;
+		add_action(
+			'i2w_purge_caches_done',
+			static function () use ( &$purged ): void {
+				++$purged;
+			}
+		);
+		$this->converter( false )->convert( $this->upload( 'tiny-optimised.png' ) );
+		$this->assertSame( 0, $purged, 'Nothing was served before, so nothing to purge.' );
+		remove_all_actions( 'i2w_purge_caches_done' );
+	}
 }

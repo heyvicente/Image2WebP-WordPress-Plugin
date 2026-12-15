@@ -303,6 +303,7 @@ final class SettingsPage {
 			self::back( 'queued' );
 		}
 		$notice = 'convert_failed';
+		$prior  = null;
 		try {
 			wp_raise_memory_limit( 'image' );
 			if ( function_exists( 'set_time_limit' ) && ! in_array( 'set_time_limit', array_map( 'trim', explode( ',', (string) ini_get( 'disable_functions' ) ) ), true ) ) {
@@ -314,10 +315,11 @@ final class SettingsPage {
 			if ( 'failed' === Record::load( $id )->state ) {
 				$queue->markPending( $id ); // A failed image gets a fresh set of attempts; others keep their count.
 			}
+			$prior  = Record::load( $id )->attempts;
 			$result = Plugin::make_converter()->convert( $id );
 			$notice = 'done' === $result->state ? 'converted' : self::failure_key( $result );
 		} catch ( \Throwable $e ) {
-			Runner::recordCrash( $id, $e );
+			Runner::recordCrash( $id, $e, $prior );
 			$notice = self::failure_key( Record::load( $id ) );
 		} finally {
 			$lock->release();
