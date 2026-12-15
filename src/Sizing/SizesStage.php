@@ -10,7 +10,7 @@ declare(strict_types=1);
 namespace Image2WebP\Sizing;
 
 use Image2WebP\Delivery\HtmlScanner;
-use Image2WebP\Delivery\Stage;
+use Image2WebP\Delivery\MaskedStage;
 
 /**
  * Runs first (priority 10), so the AVIF stage copies the new srcset and sizes into its <source>.
@@ -25,11 +25,7 @@ use Image2WebP\Delivery\Stage;
  * - Regions the AVIF stage skips (script, svg, template, noscript, comments ...) are never edited.
  *   <img> tags inside <picture> keep their srcset (a <source> decides there) but still get `auto`.
  */
-class SizesStage implements Stage {
-
-	// Only <img> start tags reach the callback: every other tag is consumed and skipped inside the pattern, which
-	// keeps a page of a thousand tags from costing a PHP call each. Same quote-aware, possessive tag shape as HtmlScanner::TAG.
-	private const IMG_TAG = '~<(?!img(?=[\s/>]))[a-z][^\s>/<]*+(?:[^>"\'<]++|"[^"]*+"|\'[^\']*+\')*+>(*SKIP)(*FAIL)|<(img)((?:[^>"\'<]++|"[^"]*+"|\'[^\']*+\')*+)>~i';
+class SizesStage implements MaskedStage {
 
 	private const IMAGE_EXT = '~\.(?:jpe?g|png|gif|webp|avif)$~i';
 
@@ -37,26 +33,33 @@ class SizesStage implements Stage {
 
 	public function apply( string $html ): string {
 		try {
-			return $this->run( $html );
+			if ( false === stripos( $html, '<img' ) ) {
+				return $html;
+			}
+			$token = HtmlScanner::token( $html );
+			$saved = array();
+			$work  = HtmlScanner::mask( $html, $token, $saved, 'i2w-sz', HtmlScanner::MASKED );
+			$out   = $this->run( $work );
+			return $out === $work ? $html : HtmlScanner::unmask( $out, $token, $saved, 'i2w-sz' );
 		} catch ( \Throwable ) {
 			return $html;
 		}
 	}
 
-	private function run( string $html ): string {
-		if ( false === stripos( $html, '<img' ) ) {
-			return $html;
+	public function applyMasked( string $work ): string {
+		try {
+			return false === stripos( $work, '<img' ) ? $work : $this->run( $work );
+		} catch ( \Throwable ) {
+			return $work;
 		}
-		do {
-			$token = bin2hex( random_bytes( 6 ) );
-		} while ( str_contains( $html, $token ) );
+	}
 
-		$saved = array();
-		$work  = HtmlScanner::mask( $html, $token, $saved, 'i2w-sz', HtmlScanner::MASKED );
-		$pics  = $this->pictureRanges( $work );
+	/** The edited page, masked as it came. */
+	private function run( string $work ): string {
+		$pics = $this->pictureRanges( $work );
 
-		if ( ! preg_match_all( self::IMG_TAG, $work, $all, PREG_SET_ORDER | PREG_OFFSET_CAPTURE ) ) {
-			return $html;
+		if ( ! preg_match_all( HtmlScanner::IMG_TAG, $work, $all, PREG_SET_ORDER | PREG_OFFSET_CAPTURE ) ) {
+			return $work;
 		}
 		// Each <img> becomes its new text, or waits (null) for the one lookup of the page's bare images.
 		$replace  = array();
@@ -100,7 +103,7 @@ class SizesStage implements Stage {
 			}
 		}
 		if ( array() === $replace ) {
-			return $html;
+			return $work;
 		}
 
 		ksort( $replace );
@@ -111,8 +114,7 @@ class SizesStage implements Stage {
 			$out  .= substr( $work, $last, $at - $last ) . $text;
 			$last  = $at + strlen( $all[ $i ][0][0] );
 		}
-		$out .= substr( $work, $last );
-		return array() === $saved ? $out : strtr( $out, $saved );
+		return $out . substr( $work, $last );
 	}
 
 	// ---------- the three tag cases ----------

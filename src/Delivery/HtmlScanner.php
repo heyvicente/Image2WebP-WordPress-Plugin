@@ -21,6 +21,11 @@ final class HtmlScanner {
 	// broken tags linear instead of quadratic.
 	public const TAG = '~<([a-z][^\s>/<]*+)((?:[^>"\'<]++|"[^"]*+"|\'[^\']*+\')*+)>~i';
 
+	// Only <img> start tags match: every other tag is consumed and skipped inside the pattern, which keeps a page
+	// of a thousand tags from costing a PHP call each. Same quote-aware, possessive tag shape as TAG.
+	// Groups: 1 the tag name as written, 2 the attributes.
+	public const IMG_TAG = '~<(?!img(?=[\s/>]))[a-z][^\s>/<]*+(?:[^>"\'<]++|"[^"]*+"|\'[^\']*+\')*+>(*SKIP)(*FAIL)|<(img)((?:[^>"\'<]++|"[^"]*+"|\'[^\']*+\')*+)>~i';
+
 	public const ATTR = '~\G[\s/]*+([^\s"\'<>/=]++)(?:\s*+=\s*+(?:"([^"]*+)"|\'([^\']*+)\'|([^\s"\'=<>`][^\s>]*+)))?~';
 
 	public const MAX_TAG_BYTES = 16384;
@@ -31,6 +36,14 @@ final class HtmlScanner {
 	/** The same, plus <picture> (whose <img> a <source> controls). */
 	public const MASKED_WITH_PICTURE = 'picture|' . self::MASKED;
 
+	/** A random token that does not occur in $html, for placeholders. */
+	public static function token( string $html ): string {
+		do {
+			$token = bin2hex( random_bytes( 6 ) );
+		} while ( str_contains( $html, $token ) );
+		return $token;
+	}
+
 	/**
 	 * Swaps every masked region (and every HTML comment) for a comment placeholder.
 	 *
@@ -38,10 +51,55 @@ final class HtmlScanner {
 	 * @param string               $names Alternation of element names to mask.
 	 */
 	public static function mask( string $html, string $token, array &$saved, string $prefix, string $names ): string {
-		$out    = '';
-		$last   = 0;
+		$out  = '';
+		$last = 0;
+		$n    = 0;
+		foreach ( self::regions( $html, $names ) as list( $start, $end ) ) {
+			$placeholder           = '<!--' . $prefix . ':' . $token . '-' . $n++ . '-->';
+			$saved[ $placeholder ] = substr( $html, $start, $end - $start );
+			$out                  .= substr( $html, $last, $start - $last ) . $placeholder;
+			$last                  = $end;
+		}
+		return 0 === $last && array() === $saved ? $html : $out . substr( $html, $last );
+	}
+
+	/**
+	 * Puts back what mask() swapped out. One pass; every placeholder must still be there, once and in
+	 * order, else this throws (a stage lost or copied a masked region).
+	 *
+	 * @param array<string,string> $saved Placeholder => original text, in mask() order.
+	 * @throws \UnexpectedValueException When the placeholders are not all there in order.
+	 */
+	public static function unmask( string $work, string $token, array $saved, string $prefix ): string {
+		if ( array() === $saved ) {
+			return $work;
+		}
+		$parts = explode( '<!--' . $prefix . ':' . $token . '-', $work );
+		if ( count( $parts ) !== count( $saved ) + 1 ) {
+			throw new \UnexpectedValueException( 'A stage lost or copied a masked region.' );
+		}
+		$out = $parts[0];
+		$n   = 0;
+		foreach ( $saved as $text ) {
+			$part = $parts[ ++$n ];
+			$tail = ( $n - 1 ) . '-->';
+			if ( ! str_starts_with( $part, $tail ) ) {
+				throw new \UnexpectedValueException( 'A stage moved a masked region.' );
+			}
+			$out .= $text . substr( $part, strlen( $tail ) );
+		}
+		return $out;
+	}
+
+	/**
+	 * The offset ranges [start, end) of the regions mask() would swap out, in page order.
+	 *
+	 * @param string $names Alternation of element names to mask.
+	 * @return list<array{0:int,1:int}>
+	 */
+	public static function regions( string $html, string $names ): array {
+		$ranges = array();
 		$offset = 0;
-		$n      = 0;
 		while ( preg_match( '~<(?:!--|(' . $names . ')(?=[\s/>]))~i', $html, $m, PREG_OFFSET_CAPTURE, $offset ) ) {
 			$start = $m[0][1];
 			if ( ! isset( $m[1] ) || -1 === $m[1][1] ) { // Comment.
@@ -50,13 +108,10 @@ final class HtmlScanner {
 			} else {
 				$end = self::elementEnd( $html, strtolower( $m[1][0] ), $start + strlen( $m[0][0] ) );
 			}
-			$placeholder           = '<!--' . $prefix . ':' . $token . '-' . $n++ . '-->';
-			$saved[ $placeholder ] = substr( $html, $start, $end - $start );
-			$out                  .= substr( $html, $last, $start - $last ) . $placeholder;
-			$last                  = $end;
-			$offset                = $end;
+			$ranges[] = array( $start, $end );
+			$offset   = $end;
 		}
-		return 0 === $last && array() === $saved ? $html : $out . substr( $html, $last );
+		return $ranges;
 	}
 
 	/** Offset just after the close tag of the element opened just before $from; the end of the page when it never closes. */

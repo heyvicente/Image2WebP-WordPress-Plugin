@@ -34,8 +34,8 @@ final class Pipeline {
 
 	/**
 	 * Protects excluded tags, runs the stages in priority order, then puts the
-	 * excluded tags back. Any \Throwable (or a stage that loses a protected tag)
-	 * makes this return $html exactly as given.
+	 * excluded tags back. Any \Throwable (or a stage that loses a protected tag or
+	 * a masked region) makes this return $html exactly as given.
 	 */
 	public function process( string $html ): string {
 		$this->error = null;
@@ -43,8 +43,29 @@ final class Pipeline {
 			$this->sort();
 			$exclusions = $this->exclusions ?? new Exclusions();
 			list( $work, $saved ) = $exclusions->protect( $html );
+			// A run of MaskedStages shares one mask of the regions no stage edits, instead of each stage
+			// masking and restoring the whole page itself.
+			$token  = null;
+			$masked = array();
 			foreach ( $this->stages as $entry ) {
-				$work = $entry[2]->apply( $work );
+				$stage = $entry[2];
+				if ( $stage instanceof MaskedStage ) {
+					if ( null === $token ) {
+						$token  = HtmlScanner::token( $work );
+						$masked = array();
+						$work   = HtmlScanner::mask( $work, $token, $masked, 'i2w-pl', HtmlScanner::MASKED );
+					}
+					$work = $stage->applyMasked( $work );
+					continue;
+				}
+				if ( null !== $token ) {
+					$work  = HtmlScanner::unmask( $work, $token, $masked, 'i2w-pl' );
+					$token = null;
+				}
+				$work = $stage->apply( $work );
+			}
+			if ( null !== $token ) {
+				$work = HtmlScanner::unmask( $work, $token, $masked, 'i2w-pl' );
 			}
 			foreach ( array_keys( $saved ) as $placeholder ) {
 				$placeholder = (string) $placeholder;

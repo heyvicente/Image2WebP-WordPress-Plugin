@@ -1,0 +1,30 @@
+[
+  {"id": "s1", "elType": "section", "settings": {"structure": "30"}, "isInner": false, "elements": [
+    {"id": "c1", "elType": "column", "settings": {"_column_size": 33, "_inline_size": null}, "isInner": false, "elements": [
+      {"id": "h1", "elType": "widget", "widgetType": "heading", "settings": {"title": "Hello"}, "elements": []},
+      {"id": "img1", "elType": "widget", "widgetType": "image", "settings": {"image": {"url": "https://ex.test/wp-content/uploads/2026/12/a.jpg", "id": 11}}, "elements": []}
+    ]},
+    {"id": "c1b", "elType": "column", "settings": {"_column_size": 66, "_inline_size": null}, "isInner": false, "elements": []}
+  ]},
+  {"id": "s2", "elType": "section", "settings": [], "isInner": false, "elements": [
+    {"id": "c2", "elType": "column", "settings": {"_column_size": 50}, "isInner": false, "elements": [
+      {"id": "s3", "elType": "section", "settings": [], "isInner": true, "elements": [
+        {"id": "c3", "elType": "column", "settings": {"_column_size": 50}, "isInner": true, "elements": [
+          {"id": "img2", "elType": "widget", "widgetType": "image", "settings": {"image": {"url": "https://ex.test/wp-content/uploads/2026/12/b.jpg", "id": 12}}, "elements": []}
+        ]}
+      ]}
+    ]}
+  ]},
+  {"id": "s4", "elType": "section", "settings": {"content_width": {"unit": "px", "size": 1300, "sizes": []}}, "isInner": false, "elements": [
+    {"id": "c4", "elType": "column", "settings": {"_column_size": 50, "_inline_size": 40, "_inline_size_tablet": 60}, "isInner": false, "elements": [
+      {"id": "img5", "elType": "widget", "widgetType": "image", "settings": {"image": {"url": "https://ex.test/wp-content/uploads/2026/12/c.jpg", "id": 13}}, "elements": []}
+    ]}
+  ]},
+  {"id": "s5", "elType": "section", "settings": {"layout": "full_width"}, "isInner": false, "elements": [
+    {"id": "c5", "elType": "column", "settings": {"_column_size": 100}, "isInner": false, "elements": [
+      {"id": "img6", "elType": "widget", "widgetType": "image", "settings": {"image": {"url": "https://ex.test/wp-content/uploads/2026/12/d.jpg", "id": 14}, "width": {"unit": "%", "size": 50, "sizes": []}}, "elements": []},
+      {"id": "img11", "elType": "widget", "widgetType": "image", "settings": {"width": {"unit": "px", "size": 300, "sizes": []}}, "elements": []},
+      {"id": "img12", "elType": "widget", "widgetType": "image", "settings": {"width": {"unit": "%", "size": "", "sizes": []}, "_element_width": "initial", "_element_custom_width": {"unit": "%", "size": 25}}, "elements": []}
+    ]}
+  ]}
+]

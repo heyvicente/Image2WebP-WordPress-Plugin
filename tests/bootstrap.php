@@ -14,6 +14,22 @@ tests_add_filter(
 	'muplugins_loaded',
 	static function (): void {
 		require dirname( __DIR__ ) . '/image2webp.php';
+		// Elementor (a Composer dev dependency from wpackagist) for the Elementor tests, when installed.
+		$elementor = dirname( __DIR__ ) . '/vendor/wpackagist-plugin/elementor/elementor.php';
+		if ( is_file( $elementor ) ) {
+			require $elementor;
+			// Keep the tests offline: Elementor's remote info (promotions, feedback) comes back empty, at once.
+			add_filter( 'pre_transient_elementor_remote_info_api_data_' . ELEMENTOR_VERSION, static fn() => array( 'pro_widgets' => array() ) );
+			add_filter(
+				'pre_http_request',
+				static function ( $pre, $args, string $url ) {
+					$host = (string) wp_parse_url( $url, PHP_URL_HOST );
+					return 'elementor.com' === $host || str_ends_with( $host, '.elementor.com' ) ? new WP_Error( 'offline', 'Tests are offline.' ) : $pre;
+				},
+				10,
+				3
+			);
+		}
 	}
 );
 

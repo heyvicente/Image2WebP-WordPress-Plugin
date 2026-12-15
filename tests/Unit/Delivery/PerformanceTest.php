@@ -11,6 +11,7 @@ use Image2WebP\Delivery\StylesheetShadow;
 use Image2WebP\Delivery\UrlRewriter;
 use Image2WebP\Delivery\WebpStage;
 use Image2WebP\Sizing\AttachmentLookup;
+use Image2WebP\Sizing\ElementorEagerStage;
 use Image2WebP\Sizing\SizesStage;
 use PHPUnit\Framework\TestCase;
 
@@ -20,6 +21,9 @@ use PHPUnit\Framework\TestCase;
 final class PerformanceTest extends TestCase {
 
 	private const BASE = 'https://ex.test/wp-content/uploads';
+
+	/** Eager images on the Elementor page. */
+	private const EAGER = 3;
 
 	private string $root;
 
@@ -46,6 +50,79 @@ final class PerformanceTest extends TestCase {
 		$out = $this->run_fifty( true );
 		$this->assertGreaterThanOrEqual( 40, substr_count( $out, '<picture style="display:contents"><source type="image/avif"' ), 'Every content image is wrapped.' );
 		$this->assertGreaterThanOrEqual( 50, substr_count( $out, 'image-set(' ), 'Inline backgrounds get image-set.' );
+	}
+
+	public function test_fifty_image_elementor_page_under_5ms_median(): void {
+		$this->run_elementor( false, true );
+	}
+
+	public function test_fifty_image_elementor_page_with_avif_under_5ms_median(): void {
+		$this->run_elementor( true, true );
+	}
+
+	public function test_fifty_image_elementor_page_decoding_meta_under_5ms_median(): void {
+		$this->run_elementor( false, false );
+	}
+
+	/**
+	 * The fifty-images page (an Elementor page: 50 sections, 100 columns, 200 widgets) with its first three
+	 * images eager, as WordPress leaves them (wp_omit_loading_attr_threshold), and a matching `_elementor_data`
+	 * of 350 elements. $rendered: the stage gets the elements Elementor rendered (the production path); else
+	 * it decodes the JSON meta (the fallback).
+	 */
+	private function run_elementor( bool $avif, bool $rendered ): void {
+		$html = (string) file_get_contents( dirname( __DIR__, 2 ) . '/fixtures/pages/fifty-images.html' );
+		$html = (string) preg_replace( '~ loading="lazy"~', '', $html, self::EAGER );
+		$data = self::elementorData( $html );
+		$json = (string) json_encode( $data );
+		$this->assertGreaterThan( 100000, strlen( $json ), 'Realistic element data.' );
+
+		$loads = 0;
+		$out   = $this->run_fifty(
+			$avif,
+			$html,
+			static function () use ( $json, $data, $rendered, &$loads ): ElementorEagerStage {
+				$stage = new ElementorEagerStage(
+					static function () use ( $json, &$loads ): string {
+						++$loads;
+						return $json;
+					}
+				);
+				if ( $rendered ) {
+					$stage->remember( $data, 42 ); // Elementor decoded it to render the page.
+				}
+				return $stage;
+			},
+			' Elementor' . ( $rendered ? '' : ' (decoding meta)' )
+		);
+		$this->assertSame( ( $avif ? 2 : 1 ) * self::EAGER, substr_count( $out, 'sizes="(max-width: 767px) 100vw, (max-width: 1024px) 50vw, 570px"' ), 'Every eager image got its layout sizes (and its AVIF <source> a copy).' );
+		$this->assertSame( $rendered ? 0 : 150, $loads, 'At most one load per request (3 batches of 50).' );
+	}
+
+	/**
+	 * `_elementor_data` for the fifty-images page, from its data-id and data-element_type attributes.
+	 *
+	 * @return list<array<string,mixed>>
+	 */
+	private static function elementorData( string $html ): array {
+		preg_match_all( '~data-id="([0-9a-f]+)" data-element_type="(section|column|widget)"(?: data-widget_type="([a-z-]+)\.default")?~', $html, $m, PREG_SET_ORDER );
+		$data = array();
+		$text = str_repeat( 'Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt. ', 3 );
+		foreach ( $m as $el ) {
+			$s = count( $data ) - 1;
+			if ( 'section' === $el[2] ) {
+				$data[] = array( 'id' => $el[1], 'elType' => 'section', 'settings' => array( 'background_background' => 'classic', 'background_image' => array( 'url' => 'https://ex.test/wp-content/uploads/2026/12/bg.jpg', 'id' => 201, 'size' => '', 'alt' => '', 'source' => 'library' ), 'margin' => array( 'unit' => 'px', 'top' => '0', 'right' => '0', 'bottom' => '0', 'left' => '0', 'isLinked' => true ) ), 'elements' => array(), 'isInner' => false );
+			} elseif ( 'column' === $el[2] ) {
+				$data[ $s ]['elements'][] = array( 'id' => $el[1], 'elType' => 'column', 'settings' => array( '_column_size' => 50, '_inline_size' => null ), 'elements' => array(), 'isInner' => false );
+			} else {
+				$c        = count( $data[ $s ]['elements'] ) - 1;
+				$settings = 'image' === $el[3]
+					? array( 'image' => array( 'url' => 'https://ex.test/wp-content/uploads/2026/12/photo.jpg', 'id' => 101, 'size' => '', 'alt' => '', 'source' => 'library' ), 'image_size' => 'large', 'link_to' => 'file', 'open_lightbox' => 'yes' )
+					: array( 'title' => 'Section heading', 'editor' => '<p>' . $text . '</p>', 'typography_typography' => 'custom', 'typography_font_size' => array( 'unit' => 'px', 'size' => 18, 'sizes' => array() ) );
+				$data[ $s ]['elements'][ $c ]['elements'][] = array( 'id' => $el[1], 'elType' => 'widget', 'settings' => $settings, 'elements' => array(), 'widgetType' => $el[3] );
+			}
+		}
+		return $data;
 	}
 
 	public function test_ten_warm_stylesheet_links_cost_under_1ms(): void {
@@ -97,8 +174,9 @@ final class PerformanceTest extends TestCase {
 		$this->assertLessThan( 1.0, $median );
 	}
 
-	private function run_fifty( bool $avif ): string {
-		$html = (string) file_get_contents( dirname( __DIR__, 2 ) . '/fixtures/pages/fifty-images.html' );
+	/** @param \Closure():ElementorEagerStage|null $eager Makes the Elementor stage for each request. */
+	private function run_fifty( bool $avif, ?string $html = null, ?\Closure $eager = null, string $label = '' ): string {
+		$html ??= (string) file_get_contents( dirname( __DIR__, 2 ) . '/fixtures/pages/fifty-images.html' );
 		$this->assertGreaterThan( 120000, strlen( $html ), 'The fixture should be a realistic ~150 KB page.' );
 
 		// A converted sibling for every uploads image the page mentions (plain and JSON-escaped forms).
@@ -133,6 +211,9 @@ final class PerformanceTest extends TestCase {
 			$pipeline = new Pipeline( new Exclusions() );
 			// The fixture images are not attachments: the lookup finds nothing (and, in production, is cached).
 			$pipeline->add( new SizesStage( self::BASE, $none ), 10 );
+			if ( null !== $eager ) {
+				$pipeline->add( $eager(), 15 );
+			}
 			$rewriter = new UrlRewriter( $resolver, self::BASE, static fn( string $url ): bool => (bool) $filter( $url ) );
 			if ( $avif ) {
 				$pipeline->add( new AvifStage( $resolver, $rewriter ), 20 );
@@ -147,7 +228,7 @@ final class PerformanceTest extends TestCase {
 		// Best of three batches: a noisy host spoils a batch, not the measurement.
 		$median = min( $medians );
 		if ( false !== getenv( 'I2W_PERF_VERBOSE' ) ) {
-			fwrite( STDERR, sprintf( "\n[perf] fifty-images%s median %.2f ms (min %.2f, max %.2f), %d bytes\n", $avif ? ' +AVIF' : '', $median, $times[0], $times[49], strlen( $html ) ) );
+			fwrite( STDERR, sprintf( "\n[perf] fifty-images%s%s median %.2f ms (min %.2f, max %.2f), %d bytes\n", $label, $avif ? ' +AVIF' : '', $median, $times[0], $times[49], strlen( $html ) ) );
 		}
 
 		$this->assertGreaterThan( 200, substr_count( $out, '.webp' ), 'The work was really done.' );

@@ -178,6 +178,11 @@ final class Plugin {
 		// Right-sizing first (priority 10): the AVIF stage then copies the new srcset and sizes into its <source>.
 		// It queries only when a page has bare uploads images, and then once (cached in the object cache).
 		$pipeline->add( new Sizing\SizesStage( (string) $uploads['baseurl'], new Sizing\AttachmentLookup() ), 10 );
+		// Elementor pages (priority 15): accurate sizes for eager images from the page's column and container
+		// widths. It reads only what Elementor already holds in memory: no query.
+		if ( did_action( 'elementor/loaded' ) ) {
+			$pipeline->add( Sizing\ElementorEagerStage::fromElementor(), 15 );
+		}
 		// AVIF markup first (priority 20), so the WebP stage then swaps the URLs it leaves behind. Both reads
 		// are of options WordPress has already loaded with the autoloaded set: no database query.
 		if ( ( new Settings() )->avif() && Capabilities::cached()->supports( Format::Avif ) ) {

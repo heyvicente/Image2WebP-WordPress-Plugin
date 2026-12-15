@@ -39,7 +39,7 @@ use Image2WebP\Format;
  *   double quotes in a single-quoted attribute, so the attribute is never broken (an unquoted style attribute
  *   becomes double-quoted).
  */
-final class AvifStage implements Stage {
+final class AvifStage implements MaskedStage {
 
 	private const ENTITY_QUOTE = '&quot;|&#0*34;|&#x0*22;|&apos;|&#0*39;|&#x0*27;';
 
@@ -47,19 +47,43 @@ final class AvifStage implements Stage {
 	public function __construct( private SiblingResolver $resolver, private UrlRewriter $rewriter ) {}
 
 	public function apply( string $html ): string {
-		$hasImg   = false !== stripos( $html, '<img' );
-		$hasStyle = false !== stripos( $html, 'url(' ) && false !== stripos( $html, 'style' );
-		if ( ! $hasImg && ! $hasStyle ) {
+		if ( ! $this->wanted( $html ) ) {
 			return $html;
 		}
-
-		do {
-			$token = bin2hex( random_bytes( 6 ) );
-		} while ( str_contains( $html, $token ) );
-
+		$token = HtmlScanner::token( $html );
 		$saved = array();
 		$work  = HtmlScanner::mask( $html, $token, $saved, 'i2w-av', HtmlScanner::MASKED_WITH_PICTURE );
-		$out   = preg_replace_callback(
+		$out   = $this->run( $work );
+		if ( null === $out ) {
+			return $html; // PCRE error: keep the page as it was.
+		}
+		return HtmlScanner::unmask( $out, $token, $saved, 'i2w-av' );
+	}
+
+	/** The Pipeline has masked HtmlScanner::MASKED already: only <picture> elements are left to set aside. */
+	public function applyMasked( string $work ): string {
+		if ( ! $this->wanted( $work ) ) {
+			return $work;
+		}
+		$saved = array();
+		$token = '';
+		if ( false !== stripos( $work, '<picture' ) ) {
+			$token = HtmlScanner::token( $work );
+			$work  = HtmlScanner::mask( $work, $token, $saved, 'i2w-av', 'picture' );
+		}
+		$out = $this->run( $work );
+		if ( null === $out ) {
+			throw new \RuntimeException( 'PCRE error in the AVIF stage.' ); // The Pipeline keeps the page as it was.
+		}
+		return HtmlScanner::unmask( $out, $token, $saved, 'i2w-av' );
+	}
+
+	private function wanted( string $html ): bool {
+		return false !== stripos( $html, '<img' ) || ( false !== stripos( $html, 'url(' ) && false !== stripos( $html, 'style' ) );
+	}
+
+	private function run( string $work ): ?string {
+		return preg_replace_callback(
 			HtmlScanner::TAG,
 			function ( array $m ): string {
 				// Cheap exit for every tag that is neither an img nor carries a style attribute.
@@ -70,10 +94,6 @@ final class AvifStage implements Stage {
 			},
 			$work
 		);
-		if ( null === $out ) {
-			return $html; // PCRE error: keep the page as it was.
-		}
-		return array() === $saved ? $out : strtr( $out, $saved );
 	}
 
 	// ---------- tags ----------
