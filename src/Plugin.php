@@ -37,6 +37,10 @@ final class Plugin {
 			Admin\Admin::register();
 		}
 
+		if ( defined( 'WP_CLI' ) && WP_CLI ) {
+			\WP_CLI::add_command( 'image2webp', Cli\Command::class );
+		}
+
 		if ( [] !== $problems ) {
 			add_action(
 				'admin_notices',

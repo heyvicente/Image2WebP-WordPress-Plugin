@@ -1,0 +1,282 @@
+<?php
+declare(strict_types=1);
+
+namespace Image2WebP\Tests\Integration\Cli;
+
+use Image2WebP\Cli\Command;
+use Image2WebP\Conversion\Converter;
+use Image2WebP\Conversion\QualityTuner;
+use Image2WebP\Conversion\Record;
+use Image2WebP\Encoder\Capabilities;
+use Image2WebP\Encoder\EncoderFactory;
+use Image2WebP\Queue\LoadMonitor;
+use Image2WebP\Queue\Lock;
+use Image2WebP\Queue\Queue;
+use Image2WebP\Queue\Runner;
+use Image2WebP\Settings;
+use Image2WebP\Sizing\ExtraSizes;
+use WP_CLI;
+use WP_UnitTestCase;
+
+require_once __DIR__ . '/wp-cli-stub.php';
+
+final class CommandTest extends WP_UnitTestCase {
+
+	private string $work;
+
+	/** @var list<int> */
+	private array $uploaded = [];
+
+	/** @var list<int> */
+	private array $sleeps = [];
+
+	public function set_up(): void {
+		parent::set_up();
+		add_filter( 'pre_http_request', '__return_true' );
+		$this->work = sys_get_temp_dir() . '/i2w-cli-' . bin2hex( random_bytes( 4 ) );
+		mkdir( $this->work );
+		delete_option( Lock::OPTION );
+		delete_option( Settings::MODE );
+		delete_option( Settings::PAUSED );
+		delete_option( Settings::AVIF );
+		delete_option( 'i2w_stats' );
+		wp_clear_scheduled_hook( Runner::HOOK );
+		ExtraSizes::$updating = false;
+		WP_CLI::reset();
+		$this->sleeps = [];
+	}
+
+	public function tear_down(): void {
+		remove_all_filters( 'get_attached_file' );
+		foreach ( $this->uploaded as $id ) {
+			$dir = dirname( (string) get_attached_file( $id ) );
+			foreach ( glob( $dir . '/*.{webp,avif}', GLOB_BRACE ) ?: [] as $f ) {
+				unlink( $f );
+			}
+			wp_delete_attachment( $id, true );
+		}
+		foreach ( glob( $this->work . '/*' ) ?: [] as $f ) {
+			unlink( $f );
+		}
+		rmdir( $this->work );
+		delete_option( Lock::OPTION );
+		parent::tear_down();
+	}
+
+	private function upload(): int {
+		$path = $this->work . '/img-' . count( $this->uploaded ) . '.jpg';
+		$im   = imagecreatetruecolor( 400, 300 );
+		imagefilledrectangle( $im, 0, 0, 200, 300, imagecolorallocate( $im, 200, 40, 40 ) );
+		imagejpeg( $im, $path, 90 );
+		$id               = self::factory()->attachment->create_upload_object( $path );
+		$this->uploaded[] = $id;
+		return $id;
+	}
+
+	private function command( ?LoadMonitor $monitor = null, ?Capabilities $caps = null ): Command {
+		$real      = Capabilities::detect();
+		$encoder   = EncoderFactory::make( $real );
+		$converter = new Converter( $encoder, $real, new QualityTuner( $encoder, sys_get_temp_dir() ) );
+		$runner    = new Runner( $converter, $monitor ?? new LoadMonitor( fn() => false, 4 ) );
+		return new Command(
+			$runner,
+			$monitor ?? new LoadMonitor( fn() => false, 4 ),
+			function ( int $s ): void {
+				$this->sleeps[] = $s;
+			},
+			$caps ?? $real
+		);
+	}
+
+	private function states(): array {
+		return array_map( fn( $id ) => Record::load( $id )->state, $this->uploaded );
+	}
+
+	public function test_convert_one_batch(): void {
+		for ( $i = 0; $i < 12; $i++ ) {
+			$this->upload();
+		}
+		$before = (int) did_action( 'i2w_batch_done' );
+		$seen   = [];
+		add_action(
+			'i2w_batch_done',
+			static function ( $c, $r ) use ( &$seen ): void {
+				$seen[] = [ $c, $r ];
+			},
+			10,
+			2
+		);
+
+		$this->command()->convert( [], [] );
+
+		$this->assertSame( 10, count( array_keys( $this->states(), 'done', true ) ) );
+		$this->assertSame( 2, ( new Queue() )->remaining() );
+		$this->assertSame( $before + 1, did_action( 'i2w_batch_done' ) );
+		$this->assertSame( [ [ 10, 2 ] ], $seen );
+		$this->assertFalse( get_option( Lock::OPTION ), 'Lock released.' );
+		$this->assertNotEmpty( WP_CLI::texts( 'success' ) );
+	}
+
+	public function test_convert_all(): void {
+		for ( $i = 0; $i < 15; $i++ ) {
+			$this->upload();
+		}
+
+		$this->command()->convert( [], [ 'all' => true ] );
+
+		$this->assertSame( 0, ( new Queue() )->remaining() );
+		$this->assertCount( 15, array_keys( $this->states(), 'done', true ) );
+		$this->assertGreaterThanOrEqual( 2, count( WP_CLI::texts( 'log' ) ), 'A progress line per batch.' );
+	}
+
+	public function test_convert_all_stops_when_nothing_progresses(): void {
+		$id = $this->upload();
+		// Every conversion throws: the image stays pending until attempts run out.
+		add_filter(
+			'get_attached_file',
+			static function () {
+				throw new \RuntimeException( 'boom' );
+			}
+		);
+
+		$this->command()->convert( [], [ 'all' => true ] );
+
+		$this->assertGreaterThanOrEqual( 1, Record::load( $id )->attempts, 'recordCrash counted the attempt.' );
+		$this->assertFalse( get_option( Lock::OPTION ) );
+	}
+
+	public function test_convert_runs_even_when_paused_and_keeps_paused(): void {
+		$id = $this->upload();
+		( new Settings() )->setPaused( true );
+
+		$this->command()->convert( [], [] );
+
+		$this->assertSame( 'done', Record::load( $id )->state );
+		$this->assertTrue( ( new Settings() )->paused() );
+	}
+
+	public function test_convert_gentle_sleeps_between(): void {
+		$this->upload();
+		$this->upload();
+		$this->upload();
+
+		$this->command()->convert( [], [ 'all' => true, 'gentle' => true ] );
+
+		$this->assertSame( 0, ( new Queue() )->remaining() );
+		$this->assertSame( [ Runner::GENTLE_GAP, Runner::GENTLE_GAP ], $this->sleeps );
+	}
+
+	public function test_gentle_waits_while_busy_then_converts_after_cap(): void {
+		$id = $this->upload();
+		$monitor = new LoadMonitor( fn() => [ 99.0, 0, 0 ], 4 );
+
+		$this->command( $monitor )->convert( [], [ 'gentle' => true ] );
+
+		$this->assertSame( 'done', Record::load( $id )->state, 'A permanently busy host still makes progress.' );
+		$this->assertSame( array_fill( 0, 5, Runner::GENTLE_GAP ), $this->sleeps );
+	}
+
+	public function test_respects_lock(): void {
+		$id = $this->upload();
+		$other = new Lock();
+		$this->assertTrue( $other->acquire() );
+
+		try {
+			$this->command()->convert( [], [] );
+			$this->fail( 'Expected error.' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertStringContainsString( 'Another conversion is running', $e->getMessage() );
+		}
+		$this->assertNotSame( 'done', Record::load( $id )->state );
+		$other->release();
+	}
+
+	public function test_errors_without_webp(): void {
+		$this->upload();
+		$none = new Capabilities( null, [] );
+
+		try {
+			$this->command( null, $none )->convert( [], [] );
+			$this->fail( 'Expected error.' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertStringContainsString( "can't make WebP", $e->getMessage() );
+		}
+	}
+
+	public function test_status_output(): void {
+		$a = $this->upload();
+		$this->upload();
+		$this->upload();
+		$this->upload();
+		$cmd = $this->command();
+		$cmd->convert( [], [ 'gentle' => true ] ); // Converts one.
+		$cmd->convert( [], [ 'gentle' => true ] );
+		$cmd->convert( [], [ 'gentle' => true ] );
+		( new Settings() )->setMode( 'gentle' );
+		WP_CLI::reset();
+
+		$cmd->status( [], [] );
+
+		$out = implode( "\n", WP_CLI::all() );
+		$this->assertStringContainsString( 'Converted: 3 of 4', $out );
+		$this->assertMatchesRegularExpression( '/Saved: [\d.,]+ ?\w*B|Saved: 0 B/', $out );
+		$this->assertStringContainsString( 'Failed: 0', $out );
+		$this->assertStringContainsString( 'Waiting: 1', $out );
+		$this->assertStringContainsString( 'Mode: gentle', $out );
+		$this->assertStringContainsString( 'AVIF: off', $out );
+		$this->assertStringContainsString( 'Paused: no', $out );
+		$this->assertStringContainsString( 'WebP: supported', $out );
+		$this->assertNotSame( 0, $a );
+	}
+
+	public function test_status_json(): void {
+		$this->upload();
+		$this->command()->status( [], [ 'format' => 'json' ] );
+
+		$data = json_decode( implode( '', WP_CLI::texts( 'line' ) ), true );
+		$this->assertSame( 1, $data['total'] );
+		$this->assertSame( 0, $data['done'] );
+		$this->assertSame( 'normal', $data['mode'] );
+		$this->assertFalse( $data['paused'] );
+	}
+
+	public function test_reset_requeues_force(): void {
+		$id = $this->upload();
+		$this->command()->convert( [], [] );
+		$this->assertSame( 'done', Record::load( $id )->state );
+		WP_CLI::reset();
+		wp_clear_scheduled_hook( Runner::HOOK );
+
+		$this->command()->reset( [], [] );
+
+		$r = Record::load( $id );
+		$this->assertSame( 'pending', $r->state );
+		$this->assertTrue( $r->force );
+		$this->assertNotEmpty( WP_CLI::$confirmed );
+		$this->assertStringContainsString( '1', implode( "\n", WP_CLI::texts( 'success' ) ) );
+		$this->assertFalse( wp_next_scheduled( Runner::HOOK ), 'The CLI does not schedule cron.' );
+	}
+
+	public function test_reset_declined_changes_nothing(): void {
+		$id = $this->upload();
+		$this->command()->convert( [], [] );
+		WP_CLI::$confirm = false;
+
+		try {
+			$this->command()->reset( [], [] );
+			$this->fail( 'Expected exception.' );
+		} catch ( \RuntimeException ) {
+			$this->assertSame( 'done', Record::load( $id )->state );
+		}
+	}
+
+	public function test_reset_yes_skips_prompt(): void {
+		$this->upload();
+		$this->command()->convert( [], [] );
+		WP_CLI::$confirm = false;
+
+		$this->command()->reset( [], [ 'yes' => true ] );
+
+		$this->assertSame( [ 'pending' ], $this->states() );
+	}
+}

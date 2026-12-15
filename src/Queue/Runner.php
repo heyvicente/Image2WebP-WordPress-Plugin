@@ -74,13 +74,8 @@ class Runner {
 				foreach ( $ids as $id ) {
 					$seen[] = $id;
 					++$tried;
-					try {
-						if ( 'done' === $this->converter->convert( $id )->state ) {
-							++$converted;
-						}
-					} catch ( \Throwable $e ) {
-						// The Converter records failures itself, but an exception before it counted an attempt must still count.
-						self::recordCrash( $id, $e );
+					if ( $this->processOne( $id ) ) {
+						++$converted;
 					}
 					if ( ! $lock->refresh() ) {
 						break 2; // Another runner took over: stop touching the queue.
@@ -103,6 +98,21 @@ class Runner {
 			'converted' => $converted,
 			'remaining' => $remaining,
 		];
+	}
+
+	/**
+	 * Converts one image. True only when it ended up converted.
+	 *
+	 * The Converter records failures itself, but an exception before it counted an attempt must still count,
+	 * so a poisoned image ends up failed instead of retried forever. Shared with the WP-CLI commands.
+	 */
+	public function processOne( int $id ): bool {
+		try {
+			return 'done' === $this->converter->convert( $id )->state;
+		} catch ( \Throwable $e ) {
+			self::recordCrash( $id, $e );
+			return false;
+		}
 	}
 
 	/** Queues one run (never duplicates) and, when it is due now, pokes cron to start it. */
