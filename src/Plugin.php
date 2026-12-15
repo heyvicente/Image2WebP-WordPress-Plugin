@@ -31,6 +31,12 @@ final class Plugin {
 			add_action( 'template_redirect', array( self::class, 'start_output_buffer' ), PHP_INT_MAX );
 		}
 
+		// The admin page stays available when only the encoder is missing: its server check and
+		// "Check again" button are how the owner confirms a fix. Visitors never load any of it.
+		if ( is_admin() && [] === Requirements::problems( PHP_VERSION, (string) get_bloginfo( 'version' ), true ) ) {
+			Admin\Admin::register();
+		}
+
 		if ( [] !== $problems ) {
 			add_action(
 				'admin_notices',
@@ -185,14 +191,18 @@ final class Plugin {
 		return $pipeline;
 	}
 
+	/** The production converter, shared by the cron runner and the admin "Convert now" action. */
+	public static function make_converter(): Conversion\Converter {
+		$caps    = Capabilities::cached();
+		$encoder = Encoder\EncoderFactory::make( $caps );
+		$tuner   = new Conversion\QualityTuner( $encoder, get_temp_dir() );
+		return new Conversion\Converter( $encoder, $caps, $tuner, new Settings(), new Conversion\Stats() );
+	}
+
 	/** Cron callback: builds the production converter and works the queue. */
 	public static function run_queue(): void {
 		try {
-			$caps      = Capabilities::cached();
-			$encoder   = Encoder\EncoderFactory::make( $caps );
-			$tuner     = new Conversion\QualityTuner( $encoder, get_temp_dir() );
-			$converter = new Conversion\Converter( $encoder, $caps, $tuner, new Settings(), new Conversion\Stats() );
-			( new Queue\Runner( $converter, new Queue\LoadMonitor() ) )->run();
+			( new Queue\Runner( self::make_converter(), new Queue\LoadMonitor() ) )->run();
 		} catch ( \Throwable ) {
 			// Cron must never fatal; the next scheduled run tries again.
 			return;

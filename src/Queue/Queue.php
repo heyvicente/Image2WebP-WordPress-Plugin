@@ -127,6 +127,55 @@ final class Queue {
 		return (int) $wpdb->get_var( $sql ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 	}
 
+	/** Image attachments whose conversion finished (whatever the outcome per file). */
+	public function done(): int {
+		global $wpdb;
+
+		return (int) $wpdb->get_var( $this->stateQuery( 'done', null, false ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+	}
+
+	/** Image attachments that gave up after repeated errors. */
+	public function failedCount(): int {
+		global $wpdb;
+
+		return (int) $wpdb->get_var( $this->stateQuery( 'failed', null, false ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+	}
+
+	/**
+	 * Newest failed attachments first. One query.
+	 *
+	 * @return list<int>
+	 */
+	public function failedIds( int $limit ): array {
+		global $wpdb;
+
+		if ( $limit < 1 ) {
+			return [];
+		}
+		return array_values( array_map( 'intval', (array) $wpdb->get_col( $this->stateQuery( 'failed', $limit, true ) ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+	}
+
+	/** Prepared SQL for attachments in one state: a COUNT(*) or, with $ids, a newest-first list of IDs. */
+	private function stateQuery( string $state, ?int $limit, bool $ids ): string {
+		global $wpdb;
+
+		$mimes = implode( ',', array_fill( 0, count( self::MIMES ), '%s' ) );
+		$args  = array_merge( [ Record::STATE_META, $state ], self::MIMES );
+		$tail  = '';
+		if ( $ids ) {
+			$tail   = ' ORDER BY p.ID DESC LIMIT %d';
+			$args[] = (int) $limit;
+		}
+		$select = $ids ? 'p.ID' : 'COUNT(*)';
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- Only placeholders and table names are interpolated.
+		return $wpdb->prepare(
+			"SELECT $select FROM {$wpdb->posts} p
+			INNER JOIN {$wpdb->postmeta} s ON s.post_id = p.ID AND s.meta_key = %s AND s.meta_value = %s
+			WHERE p.post_type = 'attachment' AND p.post_status = 'inherit' AND p.post_mime_type IN ($mimes)$tail",
+			...$args
+		);
+	}
+
 	/**
 	 * FROM/WHERE for "needs converting": no state (library from before the plugin), pending,
 	 * or an upload stuck in `uploading`; with complete metadata.
