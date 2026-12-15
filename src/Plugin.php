@@ -135,7 +135,13 @@ final class Plugin {
 		}
 	}
 
-	/** The visitor-side pipeline. No database queries: only the cached uploads location is read. */
+	/**
+	 * The visitor-side pipeline. No database queries: only the cached uploads location is read.
+	 *
+	 * Developer filter `i2w_skip_url( bool $skip, string $url )`: return true to keep an uploads image
+	 * URL as it is. WARNING: it runs inside an output-buffer display handler, so callbacks must not
+	 * echo or call ob_start().
+	 */
 	public static function build_pipeline(): Delivery\Pipeline {
 		$uploads  = wp_get_upload_dir();
 		$resolver = new Delivery\SiblingResolver( (string) $uploads['baseurl'], (string) $uploads['basedir'] );

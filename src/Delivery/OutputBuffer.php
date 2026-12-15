@@ -50,7 +50,10 @@ final class OutputBuffer {
 		self::$pipeline = $pipeline;
 		self::$partial  = false;
 		self::$logged   = false;
-		ob_start( array( self::class, 'callback' ) );
+		// Not flushable, as core does for its template buffer: a stray ob_flush() fails and the whole page is
+		// still processed. Still silently off (the pass-through below is the fallback): a shutdown loop that
+		// ob_get_clean()s every level, and ob_gzhandler (or a cache) nested inside ours flushing early.
+		ob_start( array( self::class, 'callback' ), 0, PHP_OUTPUT_HANDLER_STDFLAGS ^ PHP_OUTPUT_HANDLER_FLUSHABLE );
 	}
 
 	/**

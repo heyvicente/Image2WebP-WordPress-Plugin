@@ -49,20 +49,23 @@ final class PerformanceTest extends TestCase {
 			file_put_contents( $this->root . '/uploads/' . $rel . '.webp', 'x' );
 		}
 
-		$times = array();
+		$filter = static fn( string $url ) => false; // Stands in for apply_filters( 'i2w_skip_url' ): one call per URL.
+		$times  = array();
 		$out   = '';
 		for ( $i = 0; $i < 50; $i++ ) {
 			clearstatcache(); // Each visitor request starts with a cold stat cache and a cold memo.
 			$t        = hrtime( true );
 			$resolver = new SiblingResolver( self::BASE, $this->root . '/uploads' );
 			$pipeline = new Pipeline( new Exclusions() );
-			$pipeline->add( new WebpStage( new UrlRewriter( $resolver, self::BASE ) ), 30 );
+			$pipeline->add( new WebpStage( new UrlRewriter( $resolver, self::BASE, static fn( string $url ): bool => (bool) $filter( $url ) ) ), 30 );
 			$out      = $pipeline->process( $html );
 			$times[]  = ( hrtime( true ) - $t ) / 1e6;
 		}
 		sort( $times );
 		$median = ( $times[24] + $times[25] ) / 2;
-		fwrite( STDERR, sprintf( "\n[perf] fifty-images median %.2f ms (min %.2f, max %.2f), %d bytes\n", $median, $times[0], $times[49], strlen( $html ) ) );
+		if ( false !== getenv( 'I2W_PERF_VERBOSE' ) ) {
+			fwrite( STDERR, sprintf( "\n[perf] fifty-images median %.2f ms (min %.2f, max %.2f), %d bytes\n", $median, $times[0], $times[49], strlen( $html ) ) );
+		}
 
 		$this->assertGreaterThan( 200, substr_count( $out, '.webp' ), 'The work was really done.' );
 		$this->assertStringContainsString( 'content="' . self::BASE . '/2026/12/photo-00.jpg"', $out, 'og:image stays as it was.' );

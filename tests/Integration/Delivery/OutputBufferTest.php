@@ -18,7 +18,15 @@ final class OutputBufferTest extends WP_UnitTestCase {
 	/** @var list<string> Files and folders to remove after each test. */
 	private array $cleanup = array();
 
+	private ?string $uri = null;
+
+	public function set_up(): void {
+		parent::set_up();
+		$this->uri = $_SERVER['REQUEST_URI'] ?? null;
+	}
+
 	public function tear_down(): void {
+		null === $this->uri ? $_SERVER['REQUEST_URI'] = '/' : $_SERVER['REQUEST_URI'] = $this->uri;
 		unset( $_SERVER['HTTP_ACCEPT'], $_SERVER['REQUEST_METHOD'], $GLOBALS['wp_customize'] );
 		set_current_screen( 'front' );
 		foreach ( array_reverse( $this->cleanup ) as $path ) {
@@ -201,9 +209,21 @@ final class OutputBufferTest extends WP_UnitTestCase {
 		$this->assertStringNotContainsString( 'MARK', $this->run_php( 'echo "<?xml version=\"1.0\"?><rss><html/></rss>";' ) );
 	}
 
-	public function test_partial_flush_is_never_processed(): void {
-		$out = $this->run_php( 'echo "<html>a"; ob_flush(); echo "b</html>";' );
-		$this->assertSame( '<html>ab</html>', $out );
+	public function test_stray_ob_flush_mid_template_still_gets_the_page_processed(): void {
+		$out = $this->run_php( 'echo "<html>a"; @ob_flush(); echo "b</html>";' );
+		$this->assertSame( '<html>ab</html>MARK', $out );
+	}
+
+	public function test_a_flush_that_does_get_through_leaves_the_rest_of_the_page_unprocessed(): void {
+		$out = $this->run_php( 'OutputBuffer::callback("<html>a", PHP_OUTPUT_HANDLER_FLUSH); echo "b</html>";' );
+		$this->assertStringNotContainsString( 'MARK', $out );
+		$this->assertStringContainsString( 'b</html>', $out );
+	}
+
+	public function test_an_earlier_non_fatal_error_does_not_stop_processing(): void {
+		$out = $this->run_php( '@$undefined; trigger_error("x", E_USER_WARNING); echo "<html>ok</html>";' );
+		$this->assertStringEndsWith( 'MARK', $out );
+		$this->assertStringContainsString( '<html>ok</html>', $out );
 	}
 
 	public function test_ob_clean_is_ignored_and_the_rest_is_processed(): void {
