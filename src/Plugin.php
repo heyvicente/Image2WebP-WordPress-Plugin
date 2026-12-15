@@ -44,9 +44,9 @@ final class Plugin {
 	/** Cron hook plus the upload, edit and AVIF-toggle hooks that feed the queue. */
 	private static function register_queue(): void {
 		add_action( Queue\Runner::HOOK, [ self::class, 'run_queue' ] );
-		// Finished conversions make stylesheet shadow copies stale; the counter moves them on (throttled).
-		add_action( 'i2w_batch_done', [ Delivery\Generation::class, 'on_batch_done' ], 10, 2 );
-		add_action( Delivery\Generation::EVENT, [ Delivery\Generation::class, 'bump' ] );
+		// Finished conversions: purge page caches and move the shadow-stylesheet names on, together (throttled).
+		add_action( 'i2w_batch_done', [ Delivery\CachePurger::class, 'on_batch_done' ], 10, 2 );
+		add_action( Delivery\CachePurger::EVENT, [ Delivery\CachePurger::class, 'purgeAll' ] );
 
 		add_filter(
 			'wp_generate_attachment_metadata',

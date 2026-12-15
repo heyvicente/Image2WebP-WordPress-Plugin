@@ -36,7 +36,6 @@ final class StylesheetShadowTest extends WP_UnitTestCase {
 		$this->wipe( $this->uploads_dir . '/elementor' );
 		wp_mkdir_p( $this->work );
 		delete_option( Generation::OPTION );
-		delete_option( Generation::AT_OPTION );
 	}
 
 	public function tear_down(): void {
@@ -355,32 +354,9 @@ final class StylesheetShadowTest extends WP_UnitTestCase {
 
 	// ---------- generation wiring ----------
 
-	public function test_batch_done_bumps_once_per_fifteen_minutes_with_a_trailing_event(): void {
-		wp_clear_scheduled_hook( Generation::EVENT );
-		$this->assertSame( 0, Generation::current() );
-		do_action( 'i2w_batch_done', 0, 5 );
-		$this->assertSame( 0, Generation::current(), 'Nothing converted: no bump.' );
-		$this->assertFalse( wp_next_scheduled( Generation::EVENT ) );
-		do_action( 'i2w_batch_done', 3, 5 );
-		$this->assertSame( 1, Generation::current() );
-		$at = (int) get_option( Generation::AT_OPTION );
-		do_action( 'i2w_batch_done', 1, 0 ); // A one-image upload batch ends with an empty queue.
-		do_action( 'i2w_batch_done', 3, 5 );
-		$this->assertSame( 1, Generation::current(), 'All bumps are throttled, queue-empty ones too.' );
-		$this->assertSame( $at + Generation::THROTTLE, wp_next_scheduled( Generation::EVENT ), 'One trailing event, no duplicates.' );
-		do_action( Generation::EVENT );
-		$this->assertSame( 2, Generation::current(), 'The trailing event bumps.' );
-		update_option( Generation::AT_OPTION, time() - 16 * MINUTE_IN_SECONDS, true );
-		do_action( 'i2w_batch_done', 1, 4 );
-		$this->assertSame( 3, Generation::current() );
-		wp_clear_scheduled_hook( Generation::EVENT );
-	}
-
-	public function test_generation_options_are_autoloaded(): void {
+	public function test_generation_option_is_autoloaded(): void {
 		Generation::bump();
-		$all = wp_load_alloptions();
-		$this->assertArrayHasKey( Generation::OPTION, $all );
-		$this->assertArrayHasKey( Generation::AT_OPTION, $all );
+		$this->assertArrayHasKey( Generation::OPTION, wp_load_alloptions() );
 	}
 
 	// ---------- queries ----------
