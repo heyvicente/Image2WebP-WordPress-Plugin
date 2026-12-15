@@ -205,4 +205,10 @@ final class ExclusionsTest extends TestCase {
 		$this->assertLessThan( 50, $ms );
 		$this->assertSame( $html, $ex->restore( $p, $saved ) );
 	}
+
+	public function test_large_skipped_section_is_still_protected(): void {
+		$inner = str_repeat( '<figure><a href="#"><span>x</span></a></figure>', 400 );
+		$out   = $this->pipeline( $this->wrapped( $inner ) );
+		$this->assertSame( 1, substr_count( $out, '.webp' ), 'a 1,600-tag skipped section keeps its images' );
+	}
 }

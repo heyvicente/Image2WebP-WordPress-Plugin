@@ -16,7 +16,9 @@ namespace Image2WebP\Delivery;
 final class Exclusions {
 
 	private const VOID           = array( 'img', 'source', 'input', 'br', 'hr', 'meta', 'link', 'area', 'embed', 'wbr', 'track', 'col', 'base', 'param' );
-	private const MAX_SCAN_TAGS  = 1000;
+	// Per-element cap equals the page budget: the walk counts every tag, so a
+	// smaller cap silently un-protects large skipped sections (galleries).
+	private const MAX_SCAN_TAGS  = 5000;
 	private const PAGE_SCAN_TAGS = 5000;
 	private const MAX_SCAN_BYTES = 524288;
 
