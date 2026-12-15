@@ -24,6 +24,8 @@ final class Plugin {
 			$capabilities->supports( Format::Webp )
 		);
 
+		Sizing\ExtraSizes::register();
+
 		if ( [] !== $problems ) {
 			add_action(
 				'admin_notices',

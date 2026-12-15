@@ -14,6 +14,7 @@ use Image2WebP\Encoder\EncodeException;
 use Image2WebP\Encoder\Encoder;
 use Image2WebP\Format;
 use Image2WebP\Settings;
+use Image2WebP\Sizing\ExtraSizes;
 
 final class Converter {
 
@@ -46,6 +47,16 @@ final class Converter {
 		}
 		if ( 'image/png' === $mime && is_file( $path ) && PngInspector::isAnimated( $path ) ) {
 			return $this->finish( $r );
+		}
+
+		try {
+			$created = ExtraSizes::ensureFor( $attachmentId );
+			if ( [] !== $created ) {
+				$r->extraSizes = array_values( array_unique( array_merge( $r->extraSizes, $created ) ) );
+			}
+		} catch ( \Throwable ) {
+			// A missing extra size must never stop the real conversion.
+			unset( $created );
 		}
 
 		/** @var array<string,mixed> $meta */
