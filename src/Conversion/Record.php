@@ -87,6 +87,10 @@ final class Record {
 		$dir   = rtrim( $dir, '/\\' );
 		$paths = [];
 		foreach ( $this->files as $filename => $formats ) {
+			$filename = (string) $filename;
+			if ( str_contains( $filename, '/' ) || str_contains( $filename, '\\' ) || ! is_array( $formats ) ) {
+				continue; // Records hold basenames only; anything else is not ours to touch.
+			}
 			foreach ( $formats as $value => $entry ) {
 				if ( 'converted' === ( $entry['state'] ?? null ) ) {
 					$paths[] = $dir . '/' . $filename . '.' . $value;

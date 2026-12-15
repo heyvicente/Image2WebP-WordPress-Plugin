@@ -59,6 +59,8 @@ final class Plugin {
 		}
 		add_action( 'delete_attachment', array( Sizing\AttachmentLookup::class, 'invalidate' ) );
 		add_action( Queue\Runner::HOOK, [ self::class, 'run_queue' ] );
+		// Admin only (never visitors): reschedules a first run that was lost; see Lifecycle::self_heal().
+		add_action( 'admin_init', [ Lifecycle::class, 'self_heal' ] );
 		// Finished conversions: purge page caches and move the shadow-stylesheet names on, together (throttled).
 		add_action( 'i2w_batch_done', [ Delivery\CachePurger::class, 'on_batch_done' ], 10, 2 );
 		add_action( Delivery\CachePurger::EVENT, [ Delivery\CachePurger::class, 'purgeAll' ] );

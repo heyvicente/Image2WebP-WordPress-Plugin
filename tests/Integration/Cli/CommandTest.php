@@ -3,10 +3,12 @@ declare(strict_types=1);
 
 namespace Image2WebP\Tests\Integration\Cli;
 
+use Image2WebP\Cleanup;
 use Image2WebP\Cli\Command;
 use Image2WebP\Conversion\Converter;
 use Image2WebP\Conversion\QualityTuner;
 use Image2WebP\Conversion\Record;
+use Image2WebP\Delivery\Generation;
 use Image2WebP\Encoder\Capabilities;
 use Image2WebP\Encoder\EncoderFactory;
 use Image2WebP\Queue\LoadMonitor;
@@ -374,5 +376,78 @@ final class CommandTest extends WP_UnitTestCase {
 		$this->command()->cleanup( [], [ 'yes' => true ] );
 
 		$this->assertFileDoesNotExist( (string) get_attached_file( $id ) . '.webp' );
+	}
+
+	public function test_cleanup_purges_and_moves_generation_past_used_values(): void {
+		$this->upload();
+		$this->command()->convert( [], [] );
+		update_option( Generation::OPTION, 7, true );
+		$purged = 0;
+		add_action(
+			'i2w_purge_caches_done',
+			static function () use ( &$purged ): void {
+				++$purged;
+			}
+		);
+
+		$this->command()->cleanup( [], [ 'yes' => true ] );
+
+		$this->assertSame( 1, $purged );
+		$this->assertSame( 8, Generation::current() );
+		$this->assertFalse( get_option( Lock::OPTION ), 'Lock released.' );
+	}
+
+	public function test_cleanup_waits_for_running_conversion_then_gives_up(): void {
+		$id = $this->upload();
+		$this->command()->convert( [], [] );
+		update_option( Lock::OPTION, time() . ':runner', false ); // A runner is working.
+
+		try {
+			$this->command()->cleanup( [], [ 'yes' => true ] );
+			$this->fail( 'Expected an error.' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertStringContainsString( 'still running', $e->getMessage() );
+		}
+
+		$this->assertSame( array_fill( 0, 30, 2 ), $this->sleeps, 'Retried every 2 seconds for 60 seconds.' );
+		$this->assertFileExists( (string) get_attached_file( $id ) . '.webp' );
+		$this->assertFalse( ( new Settings() )->paused(), 'Paused flag restored.' );
+		wp_cache_delete( Lock::OPTION, 'options' );
+		$this->assertSame( 'runner', explode( ':', (string) get_option( Lock::OPTION ) )[1] );
+	}
+
+	public function test_cleanup_pauses_and_takes_lock_once_runner_finishes(): void {
+		$this->upload();
+		$this->command()->convert( [], [] );
+		update_option( Lock::OPTION, time() . ':runner', false );
+		$command = new Command(
+			null,
+			new LoadMonitor( fn() => false, 4 ),
+			function ( int $s ): void {
+				$this->sleeps[] = $s;
+				$this->assertTrue( ( new Settings() )->paused(), 'Paused while waiting.' );
+				delete_option( Lock::OPTION ); // The runner finishes its image.
+			}
+		);
+
+		$command->cleanup( [], [ 'yes' => true ] );
+
+		$this->assertSame( [ 2 ], $this->sleeps );
+		$this->assertSame( 0, Cleanup::remaining() );
+		$this->assertNotEmpty( WP_CLI::texts( 'success' ) );
+	}
+
+	public function test_cleanup_with_stuck_record_ends_with_warning(): void {
+		$id = $this->upload();
+		$this->command()->convert( [], [] );
+		WP_CLI::reset();
+		add_filter( 'delete_post_metadata', static fn( $check, $object, $key ) => Record::META === $key ? false : $check, 10, 3 );
+
+		$this->command()->cleanup( [], [ 'yes' => true ] );
+
+		$this->assertNotEmpty( WP_CLI::texts( 'warning' ) );
+		$this->assertSame( [], WP_CLI::texts( 'success' ) );
+		$this->assertFileDoesNotExist( (string) get_attached_file( $id ) . '.webp' );
+		$this->assertLessThanOrEqual( 4, count( WP_CLI::texts( 'log' ) ), 'Bounded loop.' );
 	}
 }

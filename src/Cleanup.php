@@ -68,9 +68,11 @@ final class Cleanup {
 				$seen[] = $id; // A record that will not go away must not loop forever; finishRest() deletes it.
 				self::cleanAttachment( $id, $base );
 				if ( $out() ) {
+					wp_cache_flush_runtime();
 					return [] === self::recorded( 1 ) && self::finishRest( $start, $budgetSeconds, $base );
 				}
 			}
+			wp_cache_flush_runtime(); // Keeps memory flat on huge libraries (each image fills the object cache).
 		} while ( [] !== $ids );
 
 		return self::finishRest( $start, $budgetSeconds, $base );
@@ -102,17 +104,26 @@ final class Cleanup {
 			);
 			foreach ( $ids as $id ) {
 				self::cleanAttachment( $id, $base );
-				update_option( self::CURSOR, $id, false );
+				$cursor = $id;
 				if ( microtime( true ) - $start >= $budgetSeconds ) {
+					update_option( self::CURSOR, $cursor, false );
+					wp_cache_flush_runtime();
 					return false;
 				}
 			}
+			if ( [] !== $ids ) {
+				update_option( self::CURSOR, $cursor, false ); // Once per batch.
+			}
+			wp_cache_flush_runtime();
 		} while ( [] !== $ids );
 
 		foreach ( [ Record::STATE_META, Queue::UPLOADING_SINCE, Record::META ] as $key ) {
 			delete_metadata( 'post', 0, $key, '', true );
 		}
 		delete_metadata( 'user', 0, Notices::DISMISSED_META, '', true );
+		if ( self::remaining() > 0 ) {
+			return false; // A record survived: keep the site-wide data so a later run can finish the job.
+		}
 
 		if ( null !== $base ) {
 			self::removeTree( $base . '/' . self::DIR, $base );
@@ -145,14 +156,13 @@ final class Cleanup {
 
 	/** Deletes one image's recorded copies and extra sizes, then its meta (the record last). */
 	private static function cleanAttachment( int $id, ?string $base ): void {
-		$meta = wp_get_attachment_metadata( $id, true );
-		$meta = is_array( $meta ) ? $meta : [];
-		$file = get_attached_file( $id, true );
-		$dir  = is_string( $file ) && '' !== $file ? dirname( $file ) : null;
+		$meta  = wp_get_attachment_metadata( $id, true );
+		$meta  = is_array( $meta ) ? $meta : [];
+		$file  = get_attached_file( $id, true );
+		$dir   = is_string( $file ) && '' !== $file ? dirname( $file ) : null;
+		$sizes = is_array( $meta['sizes'] ?? null ) ? $meta['sizes'] : [];
 
 		if ( null !== $base && null !== $dir ) {
-			$sizes = is_array( $meta['sizes'] ?? null ) ? $meta['sizes'] : [];
-
 			// Files that belong to WordPress: the original, the scaled copy and every size that is not ours.
 			$protected = [ basename( (string) $file ) ];
 			foreach ( [ $meta['file'] ?? '', $meta['original_image'] ?? '' ] as $name ) {
@@ -172,26 +182,29 @@ final class Cleanup {
 				}
 			}
 
-			$changed = false;
 			foreach ( $sizes as $name => $size ) {
-				if ( ! self::isExtra( (string) $name ) ) {
-					continue;
-				}
-				$sizeFile = is_array( $size ) ? basename( (string) ( $size['file'] ?? '' ) ) : '';
+				$sizeFile = self::isExtra( (string) $name ) && is_array( $size ) ? basename( (string) ( $size['file'] ?? '' ) ) : '';
 				if ( '' !== $sizeFile && ! in_array( $sizeFile, $protected, true ) ) {
 					self::deleteFile( $dir . '/' . $sizeFile, $base );
 				}
+			}
+		}
+
+		// The extra sizes leave the metadata even when their files could not be reached.
+		$changed = false;
+		foreach ( array_keys( $sizes ) as $name ) {
+			if ( self::isExtra( (string) $name ) ) {
 				unset( $meta['sizes'][ $name ] );
 				$changed = true;
 			}
-			if ( $changed ) {
-				$was                  = ExtraSizes::$updating;
-				ExtraSizes::$updating = true; // Our own write: the plugin must not requeue the image.
-				try {
-					wp_update_attachment_metadata( $id, $meta );
-				} finally {
-					ExtraSizes::$updating = $was;
-				}
+		}
+		if ( $changed ) {
+			$was                  = ExtraSizes::$updating;
+			ExtraSizes::$updating = true; // Our own write: the plugin must not requeue the image.
+			try {
+				wp_update_attachment_metadata( $id, $meta );
+			} finally {
+				ExtraSizes::$updating = $was;
 			}
 		}
 

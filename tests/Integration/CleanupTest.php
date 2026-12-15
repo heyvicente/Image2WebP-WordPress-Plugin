@@ -152,8 +152,8 @@ final class CleanupTest extends WP_UnitTestCase {
 		$id    = $this->upload();
 		$dir   = dirname( (string) get_attached_file( $id ) );
 		$extra = $dir . '/' . wp_get_attachment_metadata( $id )['sizes']['i2w-450']['file'];
-		delete_post_meta( $id, Record::STATE_META );
-		delete_post_meta( $id, Queue::UPLOADING_SINCE );
+		$this->forgetRecord( $id );
+		$this->assertSame( 0, Cleanup::remaining() );
 
 		$this->assertTrue( Cleanup::run( PHP_INT_MAX ) );
 
@@ -239,13 +239,134 @@ final class CleanupTest extends WP_UnitTestCase {
 		$this->assertNotFalse( get_option( 'i2w_stats' ), 'Options go only after every image.' );
 		$this->assertSame( 1, Cleanup::remaining() );
 
-		while ( ! Cleanup::run( 0 ) ) {
-			// Each run makes progress; this loop ends.
+		for ( $runs = 0; $runs < 10 && ! Cleanup::run( 0 ); $runs++ ) {
+			wp_cache_flush_runtime(); // As between real requests: nothing must rely on the runtime cache.
 		}
+		$this->assertLessThan( 10, $runs );
 
 		$this->assertSame( 0, Cleanup::remaining() );
 		$this->assertFalse( get_option( 'i2w_stats' ) );
 		$this->assertSame( [], glob( $dir . '/*.webp' ) );
+	}
+
+	/** An upload as the plugin left it before any conversion: no record, but core made the extra sizes. */
+	private function forgetRecord( int $id ): void {
+		delete_post_meta( $id, Record::META );
+		delete_post_meta( $id, Record::STATE_META );
+		delete_post_meta( $id, Queue::UPLOADING_SINCE );
+	}
+
+	public function test_cleanup_resumes_unrecorded_extra_sizes_under_small_budget(): void {
+		$ids = [];
+		foreach ( [ 'p', 'q', 'r' ] as $name ) {
+			$id = $this->upload( $name );
+			$this->forgetRecord( $id );
+			$ids[] = $id;
+		}
+		$withExtras = static fn(): int => count(
+			array_filter( $ids, static fn( $id ) => isset( wp_get_attachment_metadata( $id )['sizes']['i2w-450'] ) )
+		);
+		$this->assertSame( 3, $withExtras() );
+
+		$this->assertFalse( Cleanup::run( 0 ) );
+		$this->assertSame( 2, $withExtras(), 'One image per run.' );
+		$this->assertSame( min( $ids ), (int) get_option( Cleanup::CURSOR ) );
+
+		wp_cache_flush_runtime();
+		$this->assertFalse( Cleanup::run( 0 ) );
+		$this->assertSame( 1, $withExtras() );
+
+		for ( $runs = 0; $runs < 5 && ! Cleanup::run( 0 ); $runs++ ) {
+			wp_cache_flush_runtime();
+		}
+		$this->assertLessThan( 5, $runs );
+		$this->assertSame( 0, $withExtras() );
+		$this->assertFalse( get_option( Cleanup::CURSOR ) );
+	}
+
+	public function test_cleanup_reports_unfinished_when_record_cannot_be_deleted(): void {
+		$id = $this->upload();
+		$this->convert( $id );
+		update_option( 'i2w_stats', [ 'converted' => 1 ] );
+		$block = static fn( $check, $object, $key ) => Record::META === $key ? false : $check;
+		add_filter( 'delete_post_metadata', $block, 10, 3 );
+
+		$this->assertFalse( Cleanup::run( PHP_INT_MAX ) );
+		$this->assertFalse( Cleanup::run( 0 ) );
+		$this->assertSame( 1, Cleanup::remaining() );
+		$this->assertNotFalse( get_option( 'i2w_stats' ), 'Site-wide data stays until every record is gone.' );
+
+		remove_filter( 'delete_post_metadata', $block, 10 );
+		$this->assertTrue( Cleanup::run( PHP_INT_MAX ) );
+	}
+
+	public function test_cleanup_keeps_originals_of_scaled_image(): void {
+		$path = $this->work . '/bigpic.jpg';
+		imagejpeg( imagecreatetruecolor( 3000, 2000 ), $path, 70 );
+		$id               = self::factory()->attachment->create_upload_object( $path );
+		$this->uploaded[] = $id;
+		$meta             = wp_get_attachment_metadata( $id );
+		$this->assertArrayHasKey( 'original_image', $meta );
+		$dir = $this->convert( $id );
+		// Also a copy of the pre-scaling original, as the converter makes.
+		file_put_contents( $dir . '/' . $meta['original_image'] . '.webp', 'w' );
+		$r                                    = Record::load( $id );
+		$r->files[ $meta['original_image'] ] = [ 'webp' => [ 'state' => 'converted', 'bytes' => 1, 'source_bytes' => 2 ] ];
+		$r->save();
+		$keep = [ basename( (string) $meta['file'] ), $meta['original_image'] ];
+		foreach ( $meta['sizes'] as $name => $size ) {
+			if ( ! isset( ExtraSizes::SIZES[ $name ] ) ) {
+				$keep[] = $size['file'];
+			}
+		}
+
+		$this->assertTrue( Cleanup::run( PHP_INT_MAX ) );
+
+		foreach ( $keep as $file ) {
+			$this->assertFileExists( $dir . '/' . $file, $file );
+		}
+		$this->assertSame( [], glob( $dir . '/bigpic*.webp' ) );
+	}
+
+	public function test_cleanup_removes_extra_size_keys_even_when_files_are_unreachable(): void {
+		$id    = $this->upload();
+		$dir   = dirname( (string) get_attached_file( $id ) );
+		$extra = [];
+		foreach ( array_keys( ExtraSizes::SIZES ) as $name ) {
+			$extra[] = $dir . '/' . wp_get_attachment_metadata( $id )['sizes'][ $name ]['file'];
+		}
+		$gone = static fn( $u ) => array_merge( $u, [ 'basedir' => '/nonexistent-i2w-uploads' ] );
+		add_filter( 'upload_dir', $gone );
+
+		$this->assertTrue( Cleanup::run( PHP_INT_MAX ) );
+
+		remove_filter( 'upload_dir', $gone );
+		$this->assertArrayNotHasKey( 'i2w-450', wp_get_attachment_metadata( $id )['sizes'] );
+		$this->assertSame( '', get_post_meta( $id, Record::META, true ) );
+		foreach ( $extra as $file ) {
+			$this->assertFileExists( $file, 'Unreachable, so not deleted.' );
+			unlink( $file );
+		}
+	}
+
+	public function test_uninstall_single_site(): void {
+		if ( is_multisite() ) {
+			$this->markTestSkipped( 'Single-site path.' );
+		}
+		$id   = $this->upload();
+		$dir  = $this->convert( $id );
+		$file = basename( (string) get_attached_file( $id ) );
+		update_option( 'i2w_mode', 'gentle' );
+
+		if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
+			define( 'WP_UNINSTALL_PLUGIN', 'image2webp/image2webp.php' );
+		}
+		require dirname( __DIR__, 2 ) . '/uninstall.php';
+
+		$this->assertFileDoesNotExist( $dir . '/' . $file . '.webp' );
+		$this->assertFileExists( $dir . '/' . $file );
+		$this->assertFalse( get_option( 'i2w_mode' ) );
+		$this->assertSame( 0, Cleanup::remaining() );
 	}
 
 	/**

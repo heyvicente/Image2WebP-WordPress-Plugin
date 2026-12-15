@@ -13,6 +13,7 @@ use Image2WebP\Cleanup;
 use Image2WebP\Conversion\Record;
 use Image2WebP\Conversion\Stats;
 use Image2WebP\Delivery\CachePurger;
+use Image2WebP\Delivery\Generation;
 use Image2WebP\Encoder\Capabilities;
 use Image2WebP\Format;
 use Image2WebP\Plugin;
@@ -33,6 +34,13 @@ final class Command {
 
 	/** Seconds per cleanup step, so progress shows on big libraries. */
 	private const CLEANUP_BUDGET = 10;
+
+	/** Cleanup waits up to LOCK_WAIT seconds, checking every LOCK_RETRY, for a running conversion to stop. */
+	private const LOCK_WAIT  = 60;
+	private const LOCK_RETRY = 2;
+
+	/** Cleanup steps in a row without progress before giving up. */
+	private const MAX_STALLS = 3;
 
 	private ?Runner $runner;
 	private ?LoadMonitor $load;
@@ -270,16 +278,69 @@ final class Command {
 		unset( $args );
 		WP_CLI::confirm( 'Delete every WebP and AVIF copy and all Image2WebP data? Originals are kept.', $assoc_args );
 
-		// Stop the background job first, so it does not make new copies while we delete.
+		// Stop the background job first, so it does not make new copies while we delete: pause it, then wait
+		// for a runner that is already working to finish its image and hand over the lock.
+		$settings  = new Settings();
+		$wasPaused = $settings->paused();
+		$settings->setPaused( true );
 		wp_clear_scheduled_hook( Runner::HOOK );
 		wp_clear_scheduled_hook( CachePurger::EVENT );
 
-		$total = Cleanup::remaining();
-		while ( ! Cleanup::run( self::CLEANUP_BUDGET ) ) {
-			$left = Cleanup::remaining();
-			WP_CLI::log( sprintf( 'Cleaned %d of %d images.', $total - $left, $total ) );
+		$lock = new Lock();
+		for ( $waited = 0; ! $lock->acquire(); $waited += self::LOCK_RETRY ) {
+			if ( $waited >= self::LOCK_WAIT ) {
+				$settings->setPaused( $wasPaused );
+				WP_CLI::error( 'A conversion is still running, so nothing was deleted. Try again in a few minutes.' );
+				return;
+			}
+			$this->pause( self::LOCK_RETRY );
+		}
+
+		$generation = Generation::current();
+		$total      = Cleanup::remaining();
+		$done       = false;
+		try {
+			$stalls = 0;
+			$state  = [ $total, get_option( Cleanup::CURSOR, 0 ) ];
+			while ( ! Cleanup::run( self::CLEANUP_BUDGET ) ) {
+				$left = Cleanup::remaining();
+				WP_CLI::log( sprintf( 'Cleaned %d of %d images.', $total - $left, $total ) );
+				$now    = [ $left, get_option( Cleanup::CURSOR, 0 ) ];
+				$stalls = $now === $state ? $stalls + 1 : 0;
+				$state  = $now;
+				if ( $stalls >= self::MAX_STALLS ) {
+					Cleanup::run( PHP_INT_MAX ); // One last unbudgeted attempt, then stop.
+					break;
+				}
+				if ( ! $lock->refresh() ) {
+					WP_CLI::warning( 'Another process took over. Stopping; run the cleanup again to finish.' );
+					break;
+				}
+			}
+			$done = true;
+		} finally {
+			$lock->release();
+			if ( $done ) {
+				// Cached pages and CDN copies still point at the deleted files: purge them. The generation moves past
+				// every value already used, so new shadow stylesheet names never match ones a CDN still holds.
+				update_option( Generation::OPTION, max( $generation, Generation::current() ), true );
+				CachePurger::purgeAll();
+			}
+		}
+
+		$left = Cleanup::remaining();
+		if ( $left > 0 ) {
+			WP_CLI::warning( sprintf( '%d image%s could not be cleaned up. Run the command again.', $left, 1 === $left ? '' : 's' ) );
+			return;
 		}
 		WP_CLI::success( sprintf( 'Removed the copies of %d image%s and all Image2WebP data.', $total, 1 === $total ? '' : 's' ) );
+	}
+
+	private function pause( int $seconds ): void {
+		$sleep = $this->sleep ?? static function ( int $s ): void {
+			sleep( $s );
+		};
+		$sleep( $seconds );
 	}
 
 	/**
@@ -308,10 +369,7 @@ final class Command {
 			WP_CLI::warning( 'Another conversion took over. Stopping.' );
 			return false;
 		}
-		$sleep = $this->sleep ?? static function ( int $s ): void {
-			sleep( $s );
-		};
-		$sleep( Runner::GENTLE_GAP );
+		$this->pause( Runner::GENTLE_GAP );
 		if ( ! $lock->refresh() ) {
 			WP_CLI::warning( 'Another conversion took over. Stopping.' );
 			return false;
