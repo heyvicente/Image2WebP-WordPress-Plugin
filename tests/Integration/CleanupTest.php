@@ -407,4 +407,96 @@ final class CleanupTest extends WP_UnitTestCase {
 		$this->uploaded = [];
 		$this->assertFalse( get_site_transient( 'i2w_probe' ) );
 	}
+
+	// ---------- deleting one image ----------
+
+	/** Every file in the image's folder whose name starts like the image's. */
+	private static function filesOf( string $dir, string $stem ): array {
+		$found = glob( $dir . '/' . $stem . '*' ) ?: [];
+		sort( $found );
+		return array_map( 'basename', $found );
+	}
+
+	public function test_deleting_an_image_removes_its_webp_and_avif_copies(): void {
+		$avif = \Image2WebP\Encoder\Capabilities::cached()->supports( \Image2WebP\Format::Avif );
+		( new \Image2WebP\Settings() )->setAvif( $avif );
+		$stem    = 'del-' . bin2hex( random_bytes( 3 ) );
+		$id      = $this->upload( $stem );
+		$file    = (string) get_attached_file( $id );
+		$dir     = dirname( $file );
+		$thumb   = $dir . '/' . wp_get_attachment_metadata( $id )['sizes']['thumbnail']['file'];
+		$foreign = $thumb . '.webp';
+		file_put_contents( $foreign, 'made by another plugin' ); // Recorded as foreign by the conversion.
+		file_put_contents( $dir . '/' . $stem . '-notes.txt', 'not an image of ours' );
+
+		$this->assertSame( 'done', \Image2WebP\Plugin::make_converter()->convert( $id )->state );
+		$this->assertFileExists( $file . '.webp' );
+		if ( $avif ) {
+			$this->assertFileExists( $file . '.avif' );
+		}
+		$ours = Record::load( $id )->ourFiles( $dir );
+		$this->assertContains( $dir . '/' . wp_get_attachment_metadata( $id )['sizes']['i2w-450']['file'] . '.webp', $ours, 'Extra sizes have copies too.' );
+
+		global $wpdb;
+		$before = $wpdb->num_queries;
+		Cleanup::onDeleteAttachment( $id );
+		$this->assertSame( 0, $wpdb->num_queries - $before, 'Only meta WordPress already holds is read.' );
+		foreach ( $ours as $path ) {
+			$this->assertFileDoesNotExist( $path );
+		}
+		$this->assertFileExists( $file, 'Core deletes the original, not the plugin.' );
+
+		$this->assertNotFalse( wp_delete_attachment( $id, true ) );
+		$this->uploaded = [];
+		$this->assertSame( [ basename( $foreign ), $stem . '-notes.txt' ], self::filesOf( $dir, $stem ), 'Only files that are not ours are left.' );
+		unlink( $foreign );
+		unlink( $dir . '/' . $stem . '-notes.txt' );
+	}
+
+	public function test_deleting_an_image_without_a_record_deletes_nothing_extra(): void {
+		$stem = 'norec-' . bin2hex( random_bytes( 3 ) );
+		$id   = $this->upload( $stem );
+		$file = (string) get_attached_file( $id );
+		delete_post_meta( $id, Record::META );
+		file_put_contents( $file . '.webp', 'another plugin' );
+
+		$this->assertNotFalse( wp_delete_attachment( $id, true ) );
+		$this->uploaded = [];
+		$this->assertSame( [ basename( $file ) . '.webp' ], self::filesOf( dirname( $file ), $stem ) );
+		unlink( $file . '.webp' );
+
+		Cleanup::onDeleteAttachment( 0 ); // Nonsense input never throws.
+		Cleanup::onDeleteAttachment( 999999 );
+	}
+
+	public function test_edited_image_keeps_old_copies_recorded_and_deleting_removes_all(): void {
+		require_once ABSPATH . 'wp-admin/includes/image-edit.php';
+		$stem = 'edit-' . bin2hex( random_bytes( 3 ) );
+		$id   = $this->upload( $stem );
+		$old  = (string) get_attached_file( $id );
+		$dir  = dirname( $old );
+		$this->assertSame( 'done', \Image2WebP\Plugin::make_converter()->convert( $id )->state );
+		$oldCopies = Record::load( $id )->ourFiles( $dir );
+
+		// What the image editor's "Rotate" then "Save" sends.
+		$_REQUEST = [ 'action' => 'image-editor', 'context' => 'edit-attachment', 'postid' => $id, 'target' => 'all', 'do' => 'save', 'history' => '[{"r":90}]' ];
+		$saved    = wp_save_image( $id );
+		$_REQUEST = [];
+		$this->assertFalse( isset( $saved->error ), (string) ( $saved->error ?? '' ) );
+		$new = (string) get_attached_file( $id );
+		$this->assertMatchesRegularExpression( '~-e\d+\.jpg$~', $new );
+		$this->assertSame( 'pending', get_post_meta( $id, Record::STATE_META, true ), 'The edit queues the image again.' );
+
+		$this->assertSame( 'done', \Image2WebP\Plugin::make_converter()->convert( $id )->state );
+		$this->assertFileExists( $new . '.webp' );
+		$ours = Record::load( $id )->ourFiles( $dir );
+		foreach ( $oldCopies as $path ) {
+			$this->assertContains( $path, $ours, 'The copies of the replaced files stay in the record.' );
+			$this->assertFileExists( $path );
+		}
+
+		$this->assertNotFalse( wp_delete_attachment( $id, true ) );
+		$this->uploaded = [];
+		$this->assertSame( [], self::filesOf( $dir, $stem ), 'Old and new copies, originals and backups: all gone.' );
+	}
 }

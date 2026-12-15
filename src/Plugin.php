@@ -20,6 +20,8 @@ final class Plugin {
 		// Always, even when something below is missing: an update may be the fix. Hooks only; GitHub is
 		// asked only during WordPress's own update checks and the "View details" box, never for visitors.
 		( new Update\GitHubUpdater( plugin_basename( I2W_FILE ), I2W_VERSION ) )->register();
+		// Also always: an image deleted while the encoder is missing must still lose its copies.
+		add_action( 'delete_attachment', array( Cleanup::class, 'onDeleteAttachment' ) );
 
 		$capabilities = Capabilities::cached();
 		$problems     = Requirements::problems(

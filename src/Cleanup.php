@@ -164,31 +164,7 @@ final class Cleanup {
 		$sizes = is_array( $meta['sizes'] ?? null ) ? $meta['sizes'] : [];
 
 		if ( null !== $base && null !== $dir ) {
-			// Files that belong to WordPress: the original, the scaled copy and every size that is not ours.
-			$protected = [ basename( (string) $file ) ];
-			foreach ( [ $meta['file'] ?? '', $meta['original_image'] ?? '' ] as $name ) {
-				if ( is_string( $name ) && '' !== $name ) {
-					$protected[] = basename( $name );
-				}
-			}
-			foreach ( $sizes as $name => $size ) {
-				if ( ! self::isExtra( (string) $name ) && is_array( $size ) && isset( $size['file'] ) ) {
-					$protected[] = basename( (string) $size['file'] );
-				}
-			}
-
-			foreach ( Record::load( $id )->ourFiles( $dir ) as $path ) {
-				if ( ! in_array( basename( $path ), $protected, true ) ) {
-					self::deleteFile( $path, $base );
-				}
-			}
-
-			foreach ( $sizes as $name => $size ) {
-				$sizeFile = self::isExtra( (string) $name ) && is_array( $size ) ? basename( (string) ( $size['file'] ?? '' ) ) : '';
-				if ( '' !== $sizeFile && ! in_array( $sizeFile, $protected, true ) ) {
-					self::deleteFile( $dir . '/' . $sizeFile, $base );
-				}
-			}
+			self::deleteOurFiles( $id, $base, $dir, (string) $file, $meta, true );
 		}
 
 		// The extra sizes leave the metadata even when their files could not be reached.
@@ -212,6 +188,70 @@ final class Cleanup {
 		delete_post_meta( $id, Record::STATE_META );
 		delete_post_meta( $id, Queue::UPLOADING_SINCE );
 		delete_post_meta( $id, Record::META );
+	}
+
+	/**
+	 * `delete_attachment` (before core deletes the meta and WordPress's own files): deletes the image's WebP and
+	 * AVIF copies. The extra size files themselves are left to core, which deletes every size in the metadata.
+	 * Reads only meta WordPress has already loaded for the deletion: no query. Never throws.
+	 */
+	public static function onDeleteAttachment( $id ): void {
+		try {
+			$id   = (int) $id;
+			$base = self::basedir();
+			$file = get_attached_file( $id, true );
+			if ( $id <= 0 || null === $base || ! is_string( $file ) || '' === $file || ! metadata_exists( 'post', $id, Record::META ) ) {
+				return;
+			}
+			$meta = wp_get_attachment_metadata( $id, true );
+			self::deleteOurFiles( $id, $base, dirname( $file ), $file, is_array( $meta ) ? $meta : [], false );
+		} catch ( \Throwable ) {
+			return; // Deleting an image must always work; at worst a copy stays behind.
+		}
+	}
+
+	/**
+	 * Deletes the copies listed in an image's record and, with $extraSizeFiles, the files of its extra sizes.
+	 * WordPress's own files (the original, the scaled copy, edit backups and every size that is not ours) are
+	 * never deleted, even when a record names them.
+	 *
+	 * @param array<string,mixed> $meta
+	 */
+	private static function deleteOurFiles( int $id, string $base, string $dir, string $file, array $meta, bool $extraSizeFiles ): void {
+		$sizes     = is_array( $meta['sizes'] ?? null ) ? $meta['sizes'] : [];
+		$protected = [ basename( $file ) ];
+		foreach ( [ $meta['file'] ?? '', $meta['original_image'] ?? '' ] as $name ) {
+			if ( is_string( $name ) && '' !== $name ) {
+				$protected[] = basename( $name );
+			}
+		}
+		foreach ( $sizes as $name => $size ) {
+			if ( ! self::isExtra( (string) $name ) && is_array( $size ) && isset( $size['file'] ) ) {
+				$protected[] = basename( (string) $size['file'] );
+			}
+		}
+		$backups = get_post_meta( $id, '_wp_attachment_backup_sizes', true );
+		foreach ( is_array( $backups ) ? $backups : [] as $size ) {
+			if ( is_array( $size ) && isset( $size['file'] ) ) {
+				$protected[] = basename( (string) $size['file'] );
+			}
+		}
+
+		foreach ( Record::load( $id )->ourFiles( $dir ) as $path ) {
+			if ( ! in_array( basename( $path ), $protected, true ) ) {
+				self::deleteFile( $path, $base );
+			}
+		}
+
+		if ( ! $extraSizeFiles ) {
+			return;
+		}
+		foreach ( $sizes as $name => $size ) {
+			$sizeFile = self::isExtra( (string) $name ) && is_array( $size ) ? basename( (string) ( $size['file'] ?? '' ) ) : '';
+			if ( '' !== $sizeFile && ! in_array( $sizeFile, $protected, true ) ) {
+				self::deleteFile( $dir . '/' . $sizeFile, $base );
+			}
+		}
 	}
 
 	/** Keeps memory flat on huge libraries; only where the object cache can flush its runtime part. */
