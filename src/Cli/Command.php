@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 namespace Image2WebP\Cli;
 
+use Image2WebP\Conversion\Record;
 use Image2WebP\Conversion\Stats;
 use Image2WebP\Encoder\Capabilities;
 use Image2WebP\Format;
@@ -50,6 +51,7 @@ final class Command {
 	 *
 	 * Runs even when the background job is paused (you asked for it explicitly), and never changes the
 	 * paused setting. Only one conversion runs at a time, so this stops if the background job is busy.
+	 * If you interrupt it (Ctrl-C), the lock may stay held for up to 5 minutes before another run can start.
 	 *
 	 * ## OPTIONS
 	 *
@@ -91,50 +93,62 @@ final class Command {
 			return;
 		}
 
-		$seen      = [];
 		$converted = 0;
 		$batches   = 0;
 		$stopped   = false;
 		try {
-			do {
-				$size = $gentle ? 1 : Runner::BATCH;
-				$ids  = array_values( array_diff( $queue->next( $size + count( $seen ) ), $seen ) );
-				$ids  = array_slice( $ids, 0, $size );
-				if ( [] === $ids ) {
+			for ( $pass = 1; $pass <= Record::MAX_ATTEMPTS; $pass++ ) {
+				$seen     = []; // Images tried this pass that did not convert; each is tried at most once per pass.
+				$snapshot = $queue->done() + $queue->failedCount() + $queue->remaining();
+				$counted  = false; // Whether any failed try was recorded as an attempt.
+				do {
+					$size = $gentle ? 1 : Runner::BATCH;
+					$ids  = array_values( array_diff( $queue->next( $size + count( $seen ) ), $seen ) );
+					$ids  = array_slice( $ids, 0, $size );
+					if ( [] === $ids ) {
+						break;
+					}
+
+					$batch_ok = 0;
+					$tried    = 0;
+					foreach ( $ids as $id ) {
+						if ( $gentle && ! $this->gentleWait( $lock, $tried > 0 || $batches > 0 ) ) {
+							$stopped = true;
+							break;
+						}
+						++$tried;
+						$prior = Record::load( $id )->attempts;
+						if ( $runner->processOne( $id ) ) {
+							++$batch_ok;
+						} else {
+							$seen[]  = $id;
+							$counted = $counted || Record::load( $id )->attempts !== $prior;
+						}
+						if ( ! $lock->refresh() ) {
+							WP_CLI::warning( 'Another conversion took over. Stopping.' );
+							$stopped = true;
+							break;
+						}
+					}
+
+					++$batches;
+					$converted += $batch_ok;
+					$remaining  = $queue->remaining();
+					if ( $tried > 0 ) {
+						WP_CLI::log( sprintf( 'Batch %d: converted %d of %d, %d waiting.', $batches, $batch_ok, $tried, $remaining ) );
+						do_action( 'i2w_batch_done', $batch_ok, $remaining );
+					}
+					if ( $stopped || $tried < 1 ) {
+						break;
+					}
+				} while ( $all );
+
+				$state = $queue->done() + $queue->failedCount() + $queue->remaining();
+				// Another pass only helps images that are still waiting (a failed try is retried), and only if this one changed something (a result, or a recorded attempt).
+				if ( ! $all || $stopped || 0 === $queue->remaining() || ( ! $counted && $state === $snapshot ) ) {
 					break;
 				}
-
-				$before    = $queue->remaining();
-				$batch_ok  = 0;
-				$tried     = 0;
-				foreach ( $ids as $id ) {
-					if ( $gentle && ! $this->gentleWait( $lock, $tried > 0 || $batches > 0 ) ) {
-						$stopped = true;
-						break;
-					}
-					$seen[] = $id;
-					++$tried;
-					if ( $runner->processOne( $id ) ) {
-						++$batch_ok;
-					}
-					if ( ! $lock->refresh() ) {
-						WP_CLI::warning( 'Another conversion took over. Stopping.' );
-						$stopped = true;
-						break;
-					}
-				}
-
-				++$batches;
-				$converted += $batch_ok;
-				$remaining  = $queue->remaining();
-				if ( $tried > 0 ) {
-					WP_CLI::log( sprintf( 'Batch %d: converted %d of %d, %d waiting.', $batches, $batch_ok, $tried, $remaining ) );
-					do_action( 'i2w_batch_done', $batch_ok, $remaining );
-				}
-				if ( $stopped || $tried < 1 || ( 0 === $batch_ok && $remaining >= $before ) ) {
-					break; // Nothing is getting through: stop rather than loop forever.
-				}
-			} while ( $all );
+			}
 		} finally {
 			$lock->release();
 		}

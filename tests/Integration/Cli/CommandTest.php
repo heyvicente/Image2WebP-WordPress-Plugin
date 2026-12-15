@@ -129,9 +129,8 @@ final class CommandTest extends WP_UnitTestCase {
 		$this->assertGreaterThanOrEqual( 2, count( WP_CLI::texts( 'log' ) ), 'A progress line per batch.' );
 	}
 
-	public function test_convert_all_stops_when_nothing_progresses(): void {
+	public function test_convert_all_ends_always_failing_image_as_failed(): void {
 		$id = $this->upload();
-		// Every conversion throws: the image stays pending until attempts run out.
 		add_filter(
 			'get_attached_file',
 			static function () {
@@ -141,8 +140,61 @@ final class CommandTest extends WP_UnitTestCase {
 
 		$this->command()->convert( [], [ 'all' => true ] );
 
-		$this->assertGreaterThanOrEqual( 1, Record::load( $id )->attempts, 'recordCrash counted the attempt.' );
+		$r = Record::load( $id );
+		$this->assertSame( 'failed', $r->state );
+		$this->assertSame( Record::MAX_ATTEMPTS, $r->attempts );
 		$this->assertFalse( get_option( Lock::OPTION ) );
+	}
+
+	public function test_convert_all_still_converts_good_images_behind_failing_ones(): void {
+		for ( $i = 0; $i < 15; $i++ ) {
+			$this->upload();
+		}
+		$bad = array_slice( array_reverse( $this->uploaded ), 0, 10 );
+		add_filter(
+			'get_attached_file',
+			static function ( $file, $id ) use ( $bad ) {
+				if ( in_array( (int) $id, $bad, true ) ) {
+					throw new \RuntimeException( 'boom' );
+				}
+				return $file;
+			},
+			10,
+			2
+		);
+
+		$this->command()->convert( [], [ 'all' => true ] );
+
+		$states = array_count_values( $this->states() );
+		$this->assertSame( 5, $states['done'] ?? 0 );
+		$this->assertSame( 10, $states['failed'] ?? 0 );
+		$this->assertSame( 0, ( new Queue() )->remaining() );
+	}
+
+	public function test_lost_lock_mid_run_stops_with_warning_and_keeps_other_holders_lock(): void {
+		$this->upload();
+		$this->upload();
+		$other = time() . ':other999';
+		$taken = false;
+		add_filter(
+			'get_attached_file',
+			static function ( $file ) use ( &$taken, $other ) {
+				global $wpdb;
+				if ( ! $taken ) {
+					$taken = true;
+					$wpdb->update( $wpdb->options, [ 'option_value' => $other ], [ 'option_name' => Lock::OPTION ] );
+					wp_cache_delete( Lock::OPTION, 'options' );
+				}
+				return $file;
+			}
+		);
+
+		$this->command()->convert( [], [ 'all' => true ] );
+
+		$this->assertNotEmpty( WP_CLI::texts( 'warning' ) );
+		$this->assertSame( 1, ( new Queue() )->remaining(), 'The run stopped after the first image.' );
+		wp_cache_delete( Lock::OPTION, 'options' );
+		$this->assertSame( $other, get_option( Lock::OPTION ), 'The other holder keeps its lock.' );
 	}
 
 	public function test_convert_runs_even_when_paused_and_keeps_paused(): void {
