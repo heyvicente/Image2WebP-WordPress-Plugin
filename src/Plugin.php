@@ -24,7 +24,9 @@ final class Plugin {
 			$capabilities->supports( Format::Webp )
 		);
 
-		Sizing\ExtraSizes::register();
+		if ( [] === $problems ) {
+			Sizing\ExtraSizes::register();
+		}
 
 		if ( [] !== $problems ) {
 			add_action(

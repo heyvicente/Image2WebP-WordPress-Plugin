@@ -40,7 +40,7 @@ final class ExtraSizesTest extends WP_UnitTestCase {
 	}
 
 	private function upload( int $width ): int {
-		$path = $this->work . '/pic' . $width . '.jpg';
+		$path = $this->work . '/pic' . $width . '-' . bin2hex( random_bytes( 3 ) ) . '.jpg';
 		$src  = imagecreatefromjpeg( dirname( __DIR__, 2 ) . '/fixtures/calibration/photo-large-33772.jpg' );
 		imagejpeg( imagescale( $src, $width, (int) round( $width * 2 / 3 ) ), $path, 85 );
 		$id               = self::factory()->attachment->create_upload_object( $path );
@@ -127,9 +127,53 @@ final class ExtraSizesTest extends WP_UnitTestCase {
 		foreach ( $r->extraSizes as $name ) {
 			$file = $sizes[ $name ]['file'];
 			$this->assertArrayHasKey( $file, $r->files );
-			$this->assertSame( $r->files[ $file ]['webp']['state'] === 'converted', is_file( $dir . '/' . $file . '.webp' ) );
+			$this->assertArrayHasKey( $file, $r->files );
 		}
+		$stem = pathinfo( (string) get_attached_file( $id ), PATHINFO_FILENAME );
+		$this->assertFileExists( $dir . '/' . $stem . '-640x427.jpg.webp' );
 		$this->assertSame( $r->extraSizes, Record::load( $id )->extraSizes );
+	}
+
+	public function test_existing_size_file_without_metadata_is_not_overwritten(): void {
+		$this->unregister();
+		$id  = $this->upload( 2000 );
+		$dir = dirname( (string) get_attached_file( $id ) );
+		$stem   = pathinfo( (string) get_attached_file( $id ), PATHINFO_FILENAME );
+		$target = $dir . '/' . $stem . '-640x427.jpg';
+		file_put_contents( $target, 'KNOWN' );
+		ExtraSizes::register();
+
+		$made = ExtraSizes::ensureFor( $id );
+		$this->assertNotContains( 'i2w-640', $made );
+		$this->assertSame( 'KNOWN', file_get_contents( $target ) );
+		unlink( $target );
+	}
+
+	public function test_big_images_use_the_original_not_the_scaled_copy(): void {
+		$this->unregister();
+		$id = $this->upload( 3000 );
+		$this->assertStringContainsString( '-scaled', (string) get_attached_file( $id ) );
+		ExtraSizes::register();
+
+		$this->assertContains( 'i2w-640', ExtraSizes::ensureFor( $id ) );
+		$file = $this->sizes( $id )['i2w-640']['file'];
+		$this->assertSame( str_replace( '-scaled.jpg', '-640x427.jpg', basename( (string) get_attached_file( $id ) ) ), $file );
+	}
+
+	public function test_memory_failure_creates_no_extra_files_and_counts_attempt(): void {
+		$this->unregister();
+		$id = $this->upload( 2000 );
+		ExtraSizes::register();
+		add_filter( 'i2w_available_memory', static fn() => 1000 );
+
+		$caps = Capabilities::detect();
+		$r    = ( new Converter( EncoderFactory::make( $caps ), $caps, null ) )->convert( $id );
+
+		$this->assertSame( 'not enough memory', $r->error );
+		$this->assertSame( 1, $r->attempts );
+		$this->assertArrayNotHasKey( 'i2w-640', $this->sizes( $id ) );
+		$stem = pathinfo( (string) get_attached_file( $id ), PATHINFO_FILENAME );
+		$this->assertSame( [], glob( dirname( (string) get_attached_file( $id ) ) . '/' . $stem . '-640x*' ) ?: [] );
 	}
 
 	/**

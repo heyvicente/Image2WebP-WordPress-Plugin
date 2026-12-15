@@ -49,16 +49,6 @@ final class Converter {
 			return $this->finish( $r );
 		}
 
-		try {
-			$created = ExtraSizes::ensureFor( $attachmentId );
-			if ( [] !== $created ) {
-				$r->extraSizes = array_values( array_unique( array_merge( $r->extraSizes, $created ) ) );
-			}
-		} catch ( \Throwable ) {
-			// A missing extra size must never stop the real conversion.
-			unset( $created );
-		}
-
 		/** @var array<string,mixed> $meta */
 		$meta = wp_get_attachment_metadata( $attachmentId );
 		$meta = is_array( $meta ) ? $meta : [];
@@ -69,11 +59,22 @@ final class Converter {
 		$r->error      = null;
 
 		$formats = ( $this->settings ?? new Settings() )->enabledFormats( $this->caps );
-		if ( ! $this->needsWork( $r, $work, $formats, $force ) ) {
+		$backfill = false;
+		try {
+			$backfill = ExtraSizes::hasMissing( $attachmentId );
+		} catch ( \Throwable ) {
+			$backfill = false;
+		}
+		if ( ! $backfill && ! $this->needsWork( $r, $work, $formats, $force ) ) {
 			return $this->finish( $r );
 		}
 
 		wp_raise_memory_limit( 'image' );
+		$source = ExtraSizes::sourceInfo( $attachmentId );
+		if ( $backfill && null !== $source && ! MemoryGuard::fits( $source[1], $source[2], MemoryGuard::available() ) ) {
+			++$r->attempts;
+			return $this->fail( $r, 'not enough memory' );
+		}
 		foreach ( array_keys( $work ) as $filename ) {
 			$dims = $this->dimensions( $meta, $filename, $path );
 			if ( ! MemoryGuard::fits( $dims[0], $dims[1], MemoryGuard::available() ) ) {
@@ -86,6 +87,23 @@ final class Converter {
 		++$r->attempts;
 		$r->state = $r->attempts >= Record::MAX_ATTEMPTS ? 'failed' : 'pending';
 		$r->save();
+
+		if ( $backfill ) {
+			// After the memory check and the counted attempt, so a fatal here cannot loop forever.
+			try {
+				$created = ExtraSizes::ensureFor( $attachmentId );
+				if ( [] !== $created ) {
+					$r->extraSizes = array_values( array_unique( array_merge( $r->extraSizes, $created ) ) );
+					$meta          = wp_get_attachment_metadata( $attachmentId );
+					$meta          = is_array( $meta ) ? $meta : [];
+					$work          = $this->workList( $path, $meta );
+					$r->save();
+				}
+			} catch ( \Throwable ) {
+				// A missing extra size must never stop the real conversion.
+				unset( $created );
+			}
+		}
 
 		$failures = [];
 		$quality  = [];
