@@ -61,19 +61,20 @@ final class Converter {
 		$formats = ( $this->settings ?? new Settings() )->enabledFormats( $this->caps );
 		$backfill = false;
 		try {
-			$backfill = ExtraSizes::hasMissing( $attachmentId );
+			$backfill = [] !== ExtraSizes::missing( $attachmentId, $r->extraSizesTried );
 		} catch ( \Throwable ) {
 			$backfill = false;
 		}
+		wp_raise_memory_limit( 'image' );
+		if ( $backfill ) {
+			// An original too big to decode only skips the backfill, never the real conversion.
+			$source = ExtraSizes::sourceInfo( $attachmentId );
+			if ( null === $source || ! MemoryGuard::fits( $source[1], $source[2], MemoryGuard::available() ) ) {
+				$backfill = false;
+			}
+		}
 		if ( ! $backfill && ! $this->needsWork( $r, $work, $formats, $force ) ) {
 			return $this->finish( $r );
-		}
-
-		wp_raise_memory_limit( 'image' );
-		$source = ExtraSizes::sourceInfo( $attachmentId );
-		if ( $backfill && null !== $source && ! MemoryGuard::fits( $source[1], $source[2], MemoryGuard::available() ) ) {
-			++$r->attempts;
-			return $this->fail( $r, 'not enough memory' );
 		}
 		foreach ( array_keys( $work ) as $filename ) {
 			$dims = $this->dimensions( $meta, $filename, $path );
@@ -91,7 +92,11 @@ final class Converter {
 		if ( $backfill ) {
 			// After the memory check and the counted attempt, so a fatal here cannot loop forever.
 			try {
-				$created = ExtraSizes::ensureFor( $attachmentId );
+				// Recorded first, so a size that can never be made (or that crashes) is tried once only.
+				$skip               = $r->extraSizesTried;
+				$r->extraSizesTried = array_values( array_unique( array_merge( $skip, ExtraSizes::missing( $attachmentId, $skip ) ) ) );
+				$r->save();
+				$created            = ExtraSizes::ensureFor( $attachmentId, $skip );
 				if ( [] !== $created ) {
 					$r->extraSizes = array_values( array_unique( array_merge( $r->extraSizes, $created ) ) );
 					$meta          = wp_get_attachment_metadata( $attachmentId );

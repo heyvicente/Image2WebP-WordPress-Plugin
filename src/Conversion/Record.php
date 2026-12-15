@@ -32,6 +32,9 @@ final class Record {
 	/** @var list<string> */
 	public array $extraSizes = [];
 
+	/** @var list<string> Extra size names a backfill was already tried for (success or not). */
+	public array $extraSizesTried = [];
+
 	public function __construct( public readonly int $id ) {}
 
 	public static function load( int $id ): self {
@@ -43,6 +46,7 @@ final class Record {
 			$r->quality    = array_map( 'intval', (array) ( $data['quality'] ?? [] ) );
 			$r->files      = (array) ( $data['files'] ?? [] );
 			$r->extraSizes = array_values( array_map( 'strval', (array) ( $data['extra_sizes'] ?? [] ) ) );
+			$r->extraSizesTried = array_values( array_map( 'strval', (array) ( $data['extra_sizes_tried'] ?? [] ) ) );
 			$r->sourceFile = isset( $data['source_file'] ) ? (string) $data['source_file'] : null;
 			$r->force      = (bool) ( $data['force'] ?? false );
 		}
@@ -61,6 +65,7 @@ final class Record {
 				'quality'     => $this->quality,
 				'files'       => $this->files,
 				'extra_sizes' => $this->extraSizes,
+				'extra_sizes_tried' => $this->extraSizesTried,
 				'source_file' => $this->sourceFile,
 				'force'       => $this->force,
 			]

@@ -61,22 +61,31 @@ final class ExtraSizes {
 		if ( ! is_array( $info ) || $info[0] < 1 || $info[1] < 1 ) {
 			return null;
 		}
-		return [ $path, (int) $info[0], (int) $info[1] ];
+		$w = (int) $info[0];
+		$h = (int) $info[1];
+		if ( 'image/jpeg' === ( $info['mime'] ?? '' ) ) {
+			$orientation = (int) ( wp_read_image_metadata( $path )['orientation'] ?? 1 );
+			if ( $orientation >= 5 && $orientation <= 8 ) {
+				[ $w, $h ] = [ $h, $w ]; // Core rotates these upright before resizing.
+			}
+		}
+		return [ $path, $w, $h ];
 	}
 
 	/**
 	 * Sizes that would be created now: not in metadata, narrower than the original,
 	 * not the same pixels as an existing size, and not already on disk.
 	 *
-	 * @param array<string,mixed> $meta Attachment metadata.
+	 * @param array<string,mixed> $meta   Attachment metadata.
+	 * @param list<string>        $skip   Size names already attempted.
+	 * @param \WP_Image_Editor|null $editor When given, it names the target files exactly as it will.
 	 * @return array<string,array{width:int,height:int,crop:bool}>
 	 */
-	private static function plan( array $meta, string $path, int $sourceW, int $sourceH ): array {
+	private static function plan( array $meta, string $path, int $sourceW, int $sourceH, array $skip = [], ?\WP_Image_Editor $editor = null ): array {
 		$existing = is_array( $meta['sizes'] ?? null ) ? $meta['sizes'] : [];
-		$info     = pathinfo( $path );
 		$wanted   = [];
 		foreach ( self::SIZES as $name => $width ) {
-			if ( isset( $existing[ $name ] ) || $width >= $sourceW ) {
+			if ( isset( $existing[ $name ] ) || in_array( $name, $skip, true ) || $width >= $sourceW ) {
 				continue;
 			}
 			$dims = image_resize_dimensions( $sourceW, $sourceH, $width, 0, false );
@@ -89,8 +98,7 @@ final class ExtraSizes {
 				}
 			}
 			// A size file WordPress made earlier (e.g. after Regenerate Thumbnails) is never overwritten.
-			$target = $info['dirname'] . '/' . $info['filename'] . '-' . $dims[4] . 'x' . $dims[5] . '.' . ( $info['extension'] ?? '' );
-			if ( file_exists( $target ) ) {
+			if ( file_exists( self::targetPath( $path, $dims[4] . 'x' . $dims[5], $editor ) ) ) {
 				continue;
 			}
 			$wanted[ $name ] = [
@@ -102,32 +110,66 @@ final class ExtraSizes {
 		return $wanted;
 	}
 
-	/** Cheap check (no image decoding): would ensureFor create anything? */
-	public static function hasMissing( int $id ): bool {
-		$meta = wp_get_attachment_metadata( $id );
-		$src  = self::sourceInfo( $id );
-		return is_array( $meta ) && null !== $src && [] !== self::plan( $meta, $src[0], $src[1], $src[2] );
+	/** Where the editor will write a size: its own naming, or the same rules replicated without one. */
+	private static function targetPath( string $path, string $suffix, ?\WP_Image_Editor $editor ): string {
+		if ( null !== $editor ) {
+			return $editor->generate_filename( $suffix );
+		}
+		$info = pathinfo( $path );
+		$ext  = strtolower( $info['extension'] ?? '' );
+		$mime = (string) wp_check_filetype( $path )['type'];
+		if ( '' !== $mime ) {
+			$map = wp_get_image_editor_output_format( $path, $mime );
+			if ( isset( $map[ $mime ] ) ) {
+				$out = array_search( $map[ $mime ], wp_get_mime_types(), true );
+				if ( is_string( $out ) ) {
+					$ext = explode( '|', $out )[0];
+				}
+			}
+		}
+		return $info['dirname'] . '/' . $info['filename'] . '-' . $suffix . '.' . $ext;
 	}
 
 	/**
-	 * Creates any missing in-between size narrower than the original upload.
+	 * Cheap (no image decoding): names of the sizes that ensureFor would try now.
 	 *
-	 * @return list<string> Names of the sizes created now.
+	 * @param list<string> $skip Sizes already attempted.
+	 * @return list<string>
 	 */
-	public static function ensureFor( int $id ): array {
+	public static function missing( int $id, array $skip = [] ): array {
 		$meta = wp_get_attachment_metadata( $id );
 		$src  = self::sourceInfo( $id );
 		if ( ! is_array( $meta ) || null === $src ) {
 			return [];
 		}
-		[ $path, $sourceW, $sourceH ] = $src;
-		$wanted                       = self::plan( $meta, $path, $sourceW, $sourceH );
-		if ( [] === $wanted ) {
+		return array_keys( self::plan( $meta, $src[0], $src[1], $src[2], $skip ) );
+	}
+
+	/**
+	 * Creates any missing in-between size narrower than the original upload.
+	 *
+	 * @param list<string> $skip Sizes already attempted.
+	 * @return list<string> Names of the sizes created now.
+	 */
+	public static function ensureFor( int $id, array $skip = [] ): array {
+		$meta = wp_get_attachment_metadata( $id );
+		$src  = self::sourceInfo( $id );
+		if ( ! is_array( $meta ) || null === $src ) {
+			return [];
+		}
+		$path = $src[0];
+		if ( [] === self::plan( $meta, $path, $src[1], $src[2], $skip ) ) {
 			return [];
 		}
 
 		$editor = wp_get_image_editor( $path );
 		if ( is_wp_error( $editor ) ) {
+			return [];
+		}
+		$editor->maybe_exif_rotate(); // Upright, as core does before it resizes.
+		$size   = $editor->get_size();
+		$wanted = self::plan( $meta, $path, (int) $size['width'], (int) $size['height'], $skip, $editor );
+		if ( [] === $wanted ) {
 			return [];
 		}
 		$made = $editor->multi_resize( $wanted );
