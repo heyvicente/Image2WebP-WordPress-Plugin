@@ -51,7 +51,7 @@ Everything lives on one page: **Media → Image2WebP**. The defaults suit almost
   - **Normal** converts as many images as it can in each run. Good for most sites.
   - **Gentle** converts one image at a time with a pause in between, and waits when the server is busy. Choose it for cheap shared hosting. A big library may take a day or more, but visitors won't notice.
 - **AVIF:** also make AVIF copies (see below).
-- **Start / Pause** the background job, and **Re-optimize all** to convert every image again from scratch.
+- **Start / Pause** the background job, and **Re-optimize all** to convert every image again from scratch. It also retries images that couldn't be converted before.
 
 The Media Library also gets a column showing how much each image saved, and a **Convert now** link for a single image.
 
@@ -89,7 +89,7 @@ Social-sharing images (`og:image`, `twitter:image`) and site icons are always le
 
 ## Working with other plugins
 
-- **Other image optimisers** (EWWW Image Optimizer, WebP Express, ShortPixel, LiteSpeed Cache image optimisation, Image Optimizer by Elementor, Imagify, Smush, Converter for Media, Modern Image Formats): if one of these is active, the plugin shows a notice suggesting you turn off *its* WebP feature, so the work isn't done twice. You don't need to remove the other plugin. Image2WebP never overwrites or deletes a file it didn't make. If another plugin already made a WebP copy, it's left alone and used.
+- **Other image optimisers** (EWWW Image Optimizer, WebP Express, ShortPixel, LiteSpeed Cache image optimisation, Image Optimizer by Elementor, Imagify, Smush, Converter for Media, Modern Image Formats): if one of these is active, the plugin shows a notice suggesting you turn off *its* WebP feature, so the work isn't done twice. You don't need to remove the other plugin. Image2WebP never overwrites or deletes a file it didn't make. If another plugin already made a WebP copy, it's left alone and used. If that copy goes away later (say, after you turn off the other plugin's WebP feature), Image2WebP makes its own the next time the image is converted.
 - **Page caches:** when new images finish converting, Image2WebP clears the page cache, at most about once every 10 minutes, so visitors get the new copies. Turning AVIF on or off clears it straight away, because the page markup changes. It knows WP Rocket, W3 Total Cache, WP Super Cache, SiteGround Optimizer, LiteSpeed Cache, Nginx Helper, Breeze, WP Fastest Cache, Hummingbird, Cache Enabler, WP Engine and Kinsta.
 - **Multisite:** each site converts its own images and has its own settings page. On a small network, activating the plugin for the whole network starts every site after a short delay. On a large network (WordPress counts more than 10,000 sites as large), sites don't start all at once. Each site starts with its first new upload, or when an admin clicks **Start** on that site's Image2WebP page.
 
@@ -98,8 +98,8 @@ Not supported yet: images that aren't in the Media Library (theme files, images 
 ## Deactivating and uninstalling
 
 - **Deactivate:** pages go back to the original images straight away and the background job stops. The converted copies stay on disk, so turning the plugin back on is instant. Page caches are cleared so no cached page points at the copies.
-- **Deleting an image** in the Media Library also deletes its WebP and AVIF copies. If you edit an image in WordPress (crop, rotate or scale), the copies of the files it replaced stay on disk, unused, until the image is deleted or the plugin's data is removed (uninstall or `wp image2webp cleanup`).
-- **Delete (uninstall):** removes the WebP and AVIF copies the plugin made, its three extra sizes (and their image-editor backups), the `uploads/image2webp/` folder, and all its settings, records and scheduled runs. **Your original images and the sizes WordPress made are never deleted.**
+- **Deleting an image** in the Media Library also deletes its WebP and AVIF copies. If you edit an image in WordPress (crop, rotate or scale), the copies of the files it replaced stay on disk, unused, until the image is deleted or the plugin's data is removed (uninstall or `wp image2webp cleanup`). Images deleted while the plugin is deactivated keep their copies on disk, and uninstalling can't find them afterwards: delete those `.webp` and `.avif` files by hand if you need the space.
+- **Delete (uninstall):** removes the WebP and AVIF copies the plugin made, its three extra sizes (and their image-editor backups), the `uploads/image2webp/` folder, and all its settings, records and scheduled runs, then clears the page cache so no cached page points at the removed files. **Your original images and the sizes WordPress made are never deleted.** A CDN or edge cache that the plugin doesn't know (it knows the page caches listed above) may keep serving pages that point at removed files until those pages expire there; clear it by hand if you can.
 
 ## For developers
 
@@ -113,7 +113,7 @@ Useful on large libraries or when WP-Cron doesn't run often.
 | `wp image2webp convert --all` | Keeps going until nothing is waiting. |
 | `wp image2webp convert --all --gentle` | Same, one image at a time with a 60-second pause, waiting while the server is busy. |
 | `wp image2webp status [--format=json]` | Shows progress, savings, failures, mode, and WebP/AVIF support. |
-| `wp image2webp reset [--yes]` | Marks every image to be converted again. Nothing is converted until you run `convert`. |
+| `wp image2webp reset [--yes]` | Marks every image to be converted again, including ones that failed. Nothing is converted until you run `convert`. |
 | `wp image2webp cleanup [--yes]` | Deletes every copy and all plugin data, like uninstalling but with the plugin still installed, and leaves the background job **paused**. Press **Start** or run `convert` to begin again. |
 
 `convert` runs even when the background job is paused, and only one conversion runs at a time. If you stop `convert` with Ctrl-C, its lock can stay held for up to 5 minutes before another run can start.
@@ -132,7 +132,7 @@ Useful on large libraries or when WP-Cron doesn't run often.
 ### Actions
 
 - **`i2w_batch_done`** `( int $converted, int $remaining )`: after each background or WP-CLI batch.
-- **`i2w_attachment_converted`** `( int $attachment_id, Image2WebP\Conversion\Record $record )`: after an image and all its sizes are converted.
+- **`i2w_attachment_converted`** `( int $attachment_id, Image2WebP\Conversion\Record $record )`: fires after an image's conversion run finishes (also for skipped files, such as animated PNGs or copies kept as the original because they were not smaller).
 - **`i2w_purge_caches_done`** `()`: after the page caches have been purged.
 
 ### How it fits together
@@ -148,9 +148,12 @@ Everything runs in Docker:
 ```sh
 docker compose build
 docker compose run --rm test composer install
-docker compose run --rm test composer test   # unit and integration tests
-docker compose run --rm test composer lint   # WordPress security sniffs
+docker compose run --rm test composer test        # unit and integration tests
+docker compose run --rm test composer test:perf   # the strict speed budget, with the timings
+docker compose run --rm test composer lint        # WordPress security sniffs
 ```
+
+The strict speed budget (a 50-image page in under 5 ms) is in the `perf` test group. `composer test` leaves it out, because shared machines are too noisy to judge it, and keeps only a loose 10 ms check. CI runs `composer test:perf` in a separate `perf` job that never fails the build: read its timings in the log.
 
 ### Releasing
 

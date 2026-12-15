@@ -93,6 +93,7 @@ Once a newer version has been published on GitHub:
 
 - [ ] **Deactivate** the plugin. Reload the pages from section 3: they show the original JPEG and PNG images, nothing is broken, and backgrounds still appear (the page styles go back to the originals too).
 - [ ] Turn off and remove any other image optimiser first: their own WebP files are left alone by design, so they would still show up below. Then activate Image2WebP again, deactivate it and click **Delete**. Using the host's file manager or FTP, look in `wp-content/uploads`: no `.webp` or `.avif` files made by the plugin remain, the `image2webp` folder is gone, and all the original images are still there and open normally.
+- [ ] With a page cache plugin turned on, visit a page with images in phone view first so the cache keeps a copy. Then delete Image2WebP as above and reload that page in phone view (your browser's phone view, or a real phone): no image is broken.
 
 ## 14. Other page builders
 
