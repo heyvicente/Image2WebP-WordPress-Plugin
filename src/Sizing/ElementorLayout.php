@@ -20,7 +20,8 @@ namespace Image2WebP\Sizing;
  * Rules, checked against Elementor 4.4 (includes/elements/{section,column,container}.php,
  * includes/controls/groups/flex-container.php and assets/css/frontend.css):
  * - Sections are boxed unless `layout` is `full_width`; a boxed section may set its own px `content_width`.
- * - Columns: `_inline_size`, else `_column_size` (%). Tablet: `_inline_size_tablet`, else desktop
+ * - Columns: `_inline_size` (%), else `_column_size` as Elementor's `elementor-col-N` classes render it
+ *   (33 → 1/3, 66 → 2/3, 16 → 1/6, 14 → 1/7, 12 → 1/8, 11 → 1/9, 83 → 5/6; others as %). Tablet: `_inline_size_tablet`, else desktop
  *   (the desktop value reaches down to tablet). Mobile: `_inline_size_mobile`, else 100 (columns stack).
  * - Containers: `content_width` defaults to `boxed` for every container (parent or nested; the editor
  *   stores `full` on the nested ones it creates). Only `full` containers have a `width`, which defaults
@@ -28,6 +29,8 @@ namespace Image2WebP\Sizing;
  * - `flex_direction` defaults to '' (column) for every container: `.e-con.e-flex { --flex-direction: column }`.
  *   A child of a row container needs an explicit % width (`content_width` full), else it is unknown.
  *   A child of a column container fills it unless it sets a % width. Grid containers are unknown.
+ * - On a device where the parent is a row, a child (container or widget) whose `_flex_size` is `grow` or
+ *   `custom` is unknown: flex sets its width. A widget with a negative left or right `_margin` is unknown.
  * - Widgets fill their column unless `_element_width` is `initial` with a % custom width ('inherit' is
  *   full width, 'auto' is unknown). In a row container a widget needs that custom width.
  * - Only `image` widgets are indexed. Their own `width` control in % scales the image; any other unit,
@@ -225,7 +228,7 @@ final class ElementorLayout {
 				continue;
 			}
 			$s  = self::settings( $col );
-			$d  = self::number( $s['_inline_size'] ?? null ) ?? self::number( $s['_column_size'] ?? null );
+			$d  = self::number( $s['_inline_size'] ?? null ) ?? self::columnSize( $s['_column_size'] ?? null );
 			$t  = self::number( $s['_inline_size_tablet'] ?? null ) ?? $d;
 			$m  = self::number( $s['_inline_size_mobile'] ?? null ) ?? 100.0;
 			if ( null === $d || null === $t || max( $d, $t, $m ) > 100 || self::hasExtra( $s, '_inline_size' ) ) {
@@ -281,6 +284,9 @@ final class ElementorLayout {
 	 */
 	private static function child( array $el, array $base, array $kinds, bool $boxed, ?int $width, int $depth, array &$out ): void {
 		$s = self::settings( $el );
+		if ( self::flexes( $s, $kinds ) ) {
+			return;
+		}
 		if ( 'full' === ( $s['content_width'] ?? 'boxed' ) ) {
 			$w = self::containerWidth( $s, false );
 		} else {
@@ -316,7 +322,7 @@ final class ElementorLayout {
 			return;
 		}
 		$s = self::settings( $el );
-		if ( in_array( $s['_position'] ?? '', array( 'absolute', 'fixed' ), true ) ) {
+		if ( in_array( $s['_position'] ?? '', array( 'absolute', 'fixed' ), true ) || self::flexes( $s, $kinds ) || self::pulledOut( $s ) ) {
 			return;
 		}
 		$own = self::widgetWidth( $s );
@@ -345,6 +351,69 @@ final class ElementorLayout {
 	}
 
 	// ---------- settings readers ----------
+
+	/**
+	 * A `_column_size` as the share Elementor's stylesheet gives it: its `elementor-col-N` classes stand for
+	 * thirds, sixths, sevenths, eighths and ninths (33 is 33.333%), so those are taken exactly.
+	 */
+	private static function columnSize( mixed $v ): ?float {
+		$n = self::number( $v );
+		if ( null === $n ) {
+			return null;
+		}
+		return match ( floor( $n ) === $n ? (int) $n : 0 ) {
+			11      => 100 / 9,
+			12      => 100 / 8,
+			14      => 100 / 7,
+			16      => 100 / 6,
+			33      => 100 / 3,
+			66      => 200 / 3,
+			83      => 500 / 6,
+			default => $n,
+		};
+	}
+
+	/**
+	 * True when, on a device where the parent is a row, the element grows or has a custom flex size:
+	 * flex then decides its width.
+	 *
+	 * @param array<string,mixed>      $s
+	 * @param array{0:int,1:int,2:int} $kinds
+	 */
+	private static function flexes( array $s, array $kinds ): bool {
+		if ( self::hasExtra( $s, '_flex_size' ) ) {
+			return true;
+		}
+		$size = '';
+		foreach ( array( '', '_tablet', '_mobile' ) as $i => $suffix ) {
+			$v    = $s[ '_flex_size' . $suffix ] ?? '';
+			$size = is_string( $v ) && '' !== $v ? $v : $size;
+			if ( self::ROW === $kinds[ $i ] && ( 'grow' === $size || 'custom' === $size ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * True when a widget has a negative left or right margin on any device: it then spills past its column.
+	 *
+	 * @param array<string,mixed> $s
+	 */
+	private static function pulledOut( array $s ): bool {
+		foreach ( array( '', '_tablet', '_mobile', '_laptop', '_tablet_extra', '_mobile_extra', '_widescreen' ) as $suffix ) {
+			$m = $s[ '_margin' . $suffix ] ?? null;
+			if ( ! is_array( $m ) ) {
+				continue;
+			}
+			foreach ( array( 'left', 'right' ) as $side ) {
+				if ( isset( $m[ $side ] ) && is_numeric( $m[ $side ] ) && (float) $m[ $side ] < 0 ) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
 
 	/**
 	 * A widget's own width per device: a fraction, or null for the default (fill, or flex in a row).

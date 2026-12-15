@@ -20,6 +20,7 @@ use Image2WebP\Delivery\MaskedStage;
  *   Elementor image widget (`data-widget_type="image.…"`, its id from `data-id`), when it has a srcset, is
  *   not lazy (`loading="lazy"` or a lazy-loader attribute), and is outside masked regions and <picture>.
  * - The document is the nearest `data-elementor-id` before the widget.
+ * - At most MAX_EAGER eager images per page are worked out; later ones keep WordPress's `sizes`.
  * - A document's elements come from remember(), which keeps what Elementor rendered (already decoded, so
  *   free), else from $data, decoded at most once. Either is walked at most once per request, and only when
  *   one of its eager images needs it.
@@ -35,7 +36,19 @@ final class ElementorEagerStage implements MaskedStage {
 	private const DIV_AT = '~\G<div(?=[\s/>])(?:[^>"\'<]++|"[^"]*+"|\'[^\']*+\')*+>~i';
 	private const IMG_AT = '~\G<(img)(?=[\s/>])((?:[^>"\'<]++|"[^"]*+"|\'[^\']*+\')*+)>~i';
 
-	/** @var array<int,array<mixed>> Post id => elements data: as Elementor rendered it, else decoded from $data. */
+	private const MARKER = 'data-widget_type="image.';
+
+	/**
+	 * Eager images worked out per page, at most. Only the first few images of a page are above the fold;
+	 * later eager ones keep WordPress's `sizes`, and the cost of a page stays bounded.
+	 */
+	public const MAX_EAGER = 10;
+
+	/**
+	 * @var array<int,array<mixed>> Post id => elements data: as Elementor rendered it, else decoded from $data.
+	 * Held for the whole request (the stage lives as long as the Pipeline): one reference per rendered document
+	 * to arrays Elementor keeps anyway, so the cost is the documents a request renders, nothing per image.
+	 */
 	private array $rendered = array();
 
 	/** @var array<int,array<string,array<string,mixed>>> Post id => known widget layouts. */
@@ -189,14 +202,19 @@ final class ElementorEagerStage implements MaskedStage {
 		$this->docScan   = $first;
 		$found           = array(); // <img> offset => [tag, name, attributes, post id, widget id, attributes info].
 		$wanted          = array(); // Post id => widget ids.
-		$offset          = 0;
-		while ( false !== ( $marker = strpos( $html, 'data-widget_type="image.', $offset ) ) ) {
-			$offset = $marker + 24;
-			// The first <img> after the marker, checked cheaply before its widget is: most images are lazy.
-			$at = stripos( $html, '<img', $offset );
-			if ( false === $at || 1 !== preg_match( self::IMG_AT, $html, $m, 0, $at ) ) {
+		$next            = strpos( $html, self::MARKER );
+		while ( false !== $next && count( $found ) < self::MAX_EAGER ) {
+			$marker = $next;
+			$next   = strpos( $html, self::MARKER, $marker + strlen( self::MARKER ) );
+			// The first <img> after the marker and before the next one (a bounded look-ahead: a page of image
+			// widgets without <img> costs one pass, not one per widget), checked cheaply before its widget is.
+			$from   = $marker + strlen( self::MARKER );
+			$window = false === $next ? substr( $html, $from ) : substr( $html, $from, $next - $from );
+			$at     = stripos( $window, '<img' );
+			if ( false === $at || 1 !== preg_match( self::IMG_AT, $html, $m, 0, $from + $at ) ) {
 				continue;
 			}
+			$at   += $from;
 			$attrs = $m[2];
 			if ( false === stripos( $attrs, 'srcset' ) || false !== stripos( $attrs, 'loading="lazy"' ) || strlen( $m[0] ) > HtmlScanner::MAX_TAG_BYTES ) {
 				continue;

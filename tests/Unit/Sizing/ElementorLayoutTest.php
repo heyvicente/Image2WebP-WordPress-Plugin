@@ -31,7 +31,18 @@ final class ElementorLayoutTest extends TestCase {
 	// ---------- sections and columns ----------
 
 	public function test_section_column_third(): void {
-		$this->assertEqualsWithDelta( 0.33, ElementorLayout::fractions( $this->sections, 'img1' )['desktop'], 0.001 );
+		// `_column_size` 33 is the elementor-col-33 class: 33.333%. Taken as exactly a third, never less.
+		$this->assertEqualsWithDelta( 1 / 3, ElementorLayout::fractions( $this->sections, 'img1' )['desktop'], 0.000001 );
+	}
+
+	public function test_column_size_classes_are_exact_fractions(): void {
+		$expect = array( 11 => 1 / 9, 12 => 1 / 8, 14 => 1 / 7, 16 => 1 / 6, 20 => 0.2, 33 => 1 / 3, 66 => 2 / 3, 83 => 5 / 6, 50 => 0.5, 100 => 1.0 );
+		foreach ( $expect as $size => $fraction ) {
+			$data = array( array( 'id' => 's', 'elType' => 'section', 'settings' => array(), 'elements' => array( array( 'id' => 'c', 'elType' => 'column', 'settings' => array( '_column_size' => $size ), 'elements' => array( array( 'id' => 'i', 'elType' => 'widget', 'widgetType' => 'image', 'settings' => array() ) ) ) ) ) );
+			$this->assertEqualsWithDelta( $fraction, ElementorLayout::fractions( $data, 'i' )['desktop'], 0.000001, (string) $size );
+		}
+		$inline = array( array( 'id' => 's', 'elType' => 'section', 'settings' => array(), 'elements' => array( array( 'id' => 'c', 'elType' => 'column', 'settings' => array( '_column_size' => 33, '_inline_size' => 33 ), 'elements' => array( array( 'id' => 'i', 'elType' => 'widget', 'widgetType' => 'image', 'settings' => array() ) ) ) ) ) );
+		$this->assertEqualsWithDelta( 0.33, ElementorLayout::fractions( $inline, 'i' )['desktop'], 0.000001, '`_inline_size` is a literal percentage.' );
 	}
 
 	public function test_nested_inner_section(): void {
@@ -44,7 +55,7 @@ final class ElementorLayoutTest extends TestCase {
 	}
 
 	public function test_tablet_inherits_desktop_column_width(): void {
-		$this->assertFractions( 0.33, 0.33, 1.0, ElementorLayout::fractions( $this->sections, 'img1' ) );
+		$this->assertFractions( 1 / 3, 1 / 3, 1.0, ElementorLayout::fractions( $this->sections, 'img1' ) );
 		$this->assertFractions( 0.25, 0.25, 1.0, ElementorLayout::fractions( $this->sections, 'img2' ) );
 	}
 
@@ -127,6 +138,44 @@ final class ElementorLayoutTest extends TestCase {
 		$this->assertSame( 1200, $f['width'] );
 	}
 
+	/** A boxed row container holding one child (container or widget) with the given settings. */
+	private static function inRow( string $type, array $settings, array $row = array( 'flex_direction' => 'row' ) ): array {
+		$img   = array( 'id' => 'i', 'elType' => 'widget', 'widgetType' => 'image', 'settings' => 'widget' === $type ? $settings : array() );
+		$child = 'widget' === $type ? $img : array( 'id' => 'k', 'elType' => 'container', 'settings' => $settings + array( 'content_width' => 'full' ), 'elements' => array( $img ) );
+		return array( array( 'id' => 'r', 'elType' => 'container', 'settings' => $row, 'elements' => array( $child ) ) );
+	}
+
+	public function test_flex_grow_or_custom_in_a_row_is_unknown(): void {
+		$pct    = array( 'width' => array( 'unit' => '%', 'size' => 30 ) );
+		$custom = array( '_element_width' => 'initial', '_element_custom_width' => array( 'unit' => '%', 'size' => 30 ) );
+		$this->assertEqualsWithDelta( 0.3, ElementorLayout::fractions( self::inRow( 'container', $pct ), 'i' )['desktop'], 0.001 );
+		$this->assertEqualsWithDelta( 0.3, ElementorLayout::fractions( self::inRow( 'widget', $custom ), 'i' )['desktop'], 0.001 );
+		foreach ( array( 'grow', 'custom' ) as $size ) {
+			foreach ( array( '_flex_size', '_flex_size_tablet', '_flex_size_mobile' ) as $key ) {
+				$this->assertNull( ElementorLayout::fractions( self::inRow( 'container', $pct + array( $key => $size ) ), 'i' ), "container $key $size" );
+				$this->assertNull( ElementorLayout::fractions( self::inRow( 'widget', $custom + array( $key => $size ) ), 'i' ), "widget $key $size" );
+			}
+		}
+		$this->assertNotNull( ElementorLayout::fractions( self::inRow( 'container', $pct + array( '_flex_size' => 'none' ) ), 'i' ), 'none keeps the width' );
+		$this->assertNotNull( ElementorLayout::fractions( self::inRow( 'container', $pct + array( '_flex_size' => 'shrink' ) ), 'i' ), 'shrink only narrows' );
+	}
+
+	public function test_flex_grow_only_counts_where_the_parent_is_a_row(): void {
+		$pct = array( 'width' => array( 'unit' => '%', 'size' => 30 ), '_flex_size_mobile' => 'grow' );
+		$f   = ElementorLayout::fractions( self::inRow( 'container', $pct, array( 'flex_direction' => 'row', 'flex_direction_mobile' => 'column' ) ), 'i' );
+		$this->assertNotNull( $f, 'Mobile is a column there: grow does not widen it.' );
+		$this->assertNull( ElementorLayout::fractions( self::inRow( 'container', array( 'width' => array( 'unit' => '%', 'size' => 30 ), '_flex_size' => 'grow' ), array( 'flex_direction' => 'row', 'flex_direction_mobile' => 'column' ) ), 'i' ) );
+		$column = array( array( 'id' => 'r', 'elType' => 'container', 'settings' => array(), 'elements' => array( array( 'id' => 'i', 'elType' => 'widget', 'widgetType' => 'image', 'settings' => array( '_flex_size' => 'grow' ) ) ) ) );
+		$this->assertNotNull( ElementorLayout::fractions( $column, 'i' ), 'In a column container grow changes height, not width.' );
+	}
+
+	public function test_negative_side_margin_is_unknown(): void {
+		$section = static fn( array $margin ): array => array( array( 'id' => 's', 'elType' => 'section', 'settings' => array(), 'elements' => array( array( 'id' => 'c', 'elType' => 'column', 'settings' => array( '_column_size' => 50 ), 'elements' => array( array( 'id' => 'i', 'elType' => 'widget', 'widgetType' => 'image', 'settings' => $margin ) ) ) ) ) );
+		$this->assertNull( ElementorLayout::fractions( $section( array( '_margin' => array( 'unit' => 'px', 'top' => '0', 'right' => '0', 'bottom' => '0', 'left' => '-40' ) ) ), 'i' ) );
+		$this->assertNull( ElementorLayout::fractions( $section( array( '_margin_mobile' => array( 'unit' => '%', 'top' => '', 'right' => '-5', 'bottom' => '', 'left' => '' ) ) ), 'i' ) );
+		$this->assertNotNull( ElementorLayout::fractions( $section( array( '_margin' => array( 'unit' => 'px', 'top' => '-40', 'right' => '0', 'bottom' => '-10', 'left' => '20' ) ) ), 'i' ), 'Vertical or positive margins do not widen it.' );
+	}
+
 	public function test_grid_atomic_and_extra_breakpoints_are_unknown(): void {
 		foreach ( array( 'img9', 'img10', 'img17', 'img18' ) as $id ) {
 			$this->assertNull( ElementorLayout::fractions( $this->containers, $id ), $id );
@@ -153,8 +202,8 @@ final class ElementorLayoutTest extends TestCase {
 
 	public function test_sizes_string(): void {
 		$this->assertSame(
-			'(max-width: 767px) 100vw, (max-width: 1024px) 33vw, 377px',
-			ElementorLayout::sizes( array( 'desktop' => .33, 'tablet' => .33, 'mobile' => 1.0, 'boxed' => true ), 1140, 1024, 767 )
+			'(max-width: 767px) 100vw, (max-width: 1024px) 34vw, 380px',
+			ElementorLayout::sizes( ElementorLayout::fractions( $this->sections, 'img1' ), 1140, 1024, 767 )
 		);
 	}
 
@@ -189,10 +238,10 @@ final class ElementorLayoutTest extends TestCase {
 			'(max-width: 300px) 100vw, 300px',
 			ElementorLayout::sizes( array( 'desktop' => 1.0, 'tablet' => 1.0, 'mobile' => 1.0, 'boxed' => true ), 1140, 1024, 767, 300 )
 		);
-		// A 1024px image in a 33% column: the column is narrower everywhere.
+		// A 1024px image in a third: the column is narrower everywhere.
 		$this->assertSame(
-			'(max-width: 767px) 100vw, (max-width: 1024px) 33vw, 377px',
-			ElementorLayout::sizes( array( 'desktop' => .33, 'tablet' => .33, 'mobile' => 1.0, 'boxed' => true ), 1140, 1024, 767, 1024 )
+			'(max-width: 767px) 100vw, (max-width: 1024px) 34vw, 380px',
+			ElementorLayout::sizes( array( 'desktop' => 1 / 3, 'tablet' => 1 / 3, 'mobile' => 1.0, 'boxed' => true ), 1140, 1024, 767, 1024 )
 		);
 		// A 600px image: full width on small phones, then 600px; the tablet column (50vw) reaches 600px at 1200px.
 		$this->assertSame(

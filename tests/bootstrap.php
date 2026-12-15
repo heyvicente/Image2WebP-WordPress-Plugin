@@ -15,8 +15,9 @@ tests_add_filter(
 	static function (): void {
 		require dirname( __DIR__ ) . '/image2webp.php';
 		// Elementor (a Composer dev dependency from wpackagist) for the Elementor tests, when installed.
+		// I2W_TESTS_NO_ELEMENTOR=1 leaves it out, to check the plugin on a site without Elementor.
 		$elementor = dirname( __DIR__ ) . '/vendor/wpackagist-plugin/elementor/elementor.php';
-		if ( is_file( $elementor ) ) {
+		if ( is_file( $elementor ) && ! getenv( 'I2W_TESTS_NO_ELEMENTOR' ) ) {
 			require $elementor;
 			// Keep the tests offline: Elementor's remote info (promotions, feedback) comes back empty, at once.
 			add_filter( 'pre_transient_elementor_remote_info_api_data_' . ELEMENTOR_VERSION, static fn() => array( 'pro_widgets' => array() ) );

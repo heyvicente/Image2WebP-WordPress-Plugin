@@ -22,7 +22,7 @@ final class PerformanceTest extends TestCase {
 
 	private const BASE = 'https://ex.test/wp-content/uploads';
 
-	/** Eager images on the Elementor page. */
+	/** Eager images on the Elementor page: WordPress's default (wp_omit_loading_attr_threshold). */
 	private const EAGER = 3;
 
 	private string $root;
@@ -57,7 +57,13 @@ final class PerformanceTest extends TestCase {
 	}
 
 	public function test_fifty_image_elementor_page_with_avif_under_5ms_median(): void {
-		$this->run_elementor( true, true );
+		// Ten eager images: the most the stage works out on a page (ElementorEagerStage::MAX_EAGER).
+		$this->run_elementor( true, true, ElementorEagerStage::MAX_EAGER );
+	}
+
+	public function test_fifty_image_elementor_page_all_eager_with_avif_under_5ms_median(): void {
+		// Every image eager (lazy loading turned off): the cap holds the cost at ten images.
+		$this->run_elementor( true, true, 50 );
 	}
 
 	public function test_fifty_image_elementor_page_decoding_meta_under_5ms_median(): void {
@@ -65,14 +71,14 @@ final class PerformanceTest extends TestCase {
 	}
 
 	/**
-	 * The fifty-images page (an Elementor page: 50 sections, 100 columns, 200 widgets) with its first three
-	 * images eager, as WordPress leaves them (wp_omit_loading_attr_threshold), and a matching `_elementor_data`
-	 * of 350 elements. $rendered: the stage gets the elements Elementor rendered (the production path); else
+	 * The fifty-images page (an Elementor page: 50 sections, 100 columns, 200 widgets) with its first $eager
+	 * images eager (three is what WordPress leaves), and a matching `_elementor_data` of 350 elements. $rendered: the stage gets the elements Elementor rendered (the production path); else
 	 * it decodes the JSON meta (the fallback).
 	 */
-	private function run_elementor( bool $avif, bool $rendered ): void {
+	private function run_elementor( bool $avif, bool $rendered, int $eager = self::EAGER ): void {
 		$html = (string) file_get_contents( dirname( __DIR__, 2 ) . '/fixtures/pages/fifty-images.html' );
-		$html = (string) preg_replace( '~ loading="lazy"~', '', $html, self::EAGER );
+		$html = (string) preg_replace( '~ loading="lazy"~', '', $html, $eager, $lifted );
+		$this->assertSame( $eager, $lifted );
 		$data = self::elementorData( $html );
 		$json = (string) json_encode( $data );
 		$this->assertGreaterThan( 100000, strlen( $json ), 'Realistic element data.' );
@@ -93,9 +99,9 @@ final class PerformanceTest extends TestCase {
 				}
 				return $stage;
 			},
-			' Elementor' . ( $rendered ? '' : ' (decoding meta)' )
+			' Elementor ' . $eager . ' eager' . ( $rendered ? '' : ' (decoding meta)' )
 		);
-		$this->assertSame( ( $avif ? 2 : 1 ) * self::EAGER, substr_count( $out, 'sizes="(max-width: 767px) 100vw, (max-width: 1024px) 50vw, 570px"' ), 'Every eager image got its layout sizes (and its AVIF <source> a copy).' );
+		$this->assertSame( ( $avif ? 2 : 1 ) * min( $eager, ElementorEagerStage::MAX_EAGER ), substr_count( $out, 'sizes="(max-width: 767px) 100vw, (max-width: 1024px) 50vw, 570px"' ), 'Every eager image up to the cap got its layout sizes (and its AVIF <source> a copy).' );
 		$this->assertSame( $rendered ? 0 : 150, $loads, 'At most one load per request (3 batches of 50).' );
 	}
 

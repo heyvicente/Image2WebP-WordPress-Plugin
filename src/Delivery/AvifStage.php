@@ -65,17 +65,20 @@ final class AvifStage implements MaskedStage {
 		if ( ! $this->wanted( $work ) ) {
 			return $work;
 		}
-		$saved = array();
-		$token = '';
-		if ( false !== stripos( $work, '<picture' ) ) {
-			$token = HtmlScanner::token( $work );
-			$work  = HtmlScanner::mask( $work, $token, $saved, 'i2w-av', 'picture' );
+		try {
+			$saved = array();
+			$token = '';
+			$own   = $work;
+			if ( false !== stripos( $own, '<picture' ) ) {
+				$token = HtmlScanner::token( $own );
+				$own   = HtmlScanner::mask( $own, $token, $saved, 'i2w-av', 'picture' );
+			}
+			$out = $this->run( $own );
+			// On failure the stage's input goes on unchanged, so the stages after it (WebP) still run.
+			return null === $out ? $work : HtmlScanner::unmask( $out, $token, $saved, 'i2w-av' );
+		} catch ( \Throwable ) {
+			return $work;
 		}
-		$out = $this->run( $work );
-		if ( null === $out ) {
-			throw new \RuntimeException( 'PCRE error in the AVIF stage.' ); // The Pipeline keeps the page as it was.
-		}
-		return HtmlScanner::unmask( $out, $token, $saved, 'i2w-av' );
 	}
 
 	private function wanted( string $html ): bool {

@@ -353,6 +353,26 @@ final class AvifStageTest extends TestCase {
 		$this->assertSame( '', $this->stage()->apply( '' ) );
 	}
 
+	public function test_failure_in_a_masked_run_keeps_its_input_and_webp_still_runs(): void {
+		$calls = 0;
+		$skip  = static function () use ( &$calls ): bool {
+			if ( 1 === ++$calls ) {
+				throw new \RuntimeException( 'boom' ); // The AVIF stage asks first.
+			}
+			return false;
+		};
+		list( $resolver, $rewriter ) = $this->parts( $skip );
+		$p = new Pipeline( new Exclusions() );
+		$p->add( new AvifStage( $resolver, $rewriter ), 20 );
+		$p->add( new WebpStage( $rewriter ), 30 );
+		$html = '<!-- c --><picture><img src="' . $this->u( 'b.png' ) . '"></picture><img src="' . $this->u( 'a.jpg' ) . '" alt="x">';
+		$out  = $p->process( $html );
+		$this->assertStringNotContainsString( 'image/avif', $out );
+		$this->assertStringContainsString( '<img src="' . $this->u( 'a.jpg.webp' ) . '" alt="x">', $out, 'WebP ran on the AVIF stage\'s input.' );
+		$this->assertStringStartsWith( '<!-- c --><picture><img src="' . $this->u( 'b.png.webp' ) . '"></picture>', $out, 'Masked regions came back.' );
+		$this->assertNull( $p->lastError() );
+	}
+
 	// ---------- hostile input ----------
 
 	public function test_one_megabyte_inputs_do_not_break_pcre_and_never_throw(): void {

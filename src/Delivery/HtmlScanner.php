@@ -64,11 +64,12 @@ final class HtmlScanner {
 	}
 
 	/**
-	 * Puts back what mask() swapped out. One pass; every placeholder must still be there, once and in
-	 * order, else this throws (a stage lost or copied a masked region).
+	 * Puts back what mask() swapped out, in one pass. It throws when it detects that a stage lost, copied or
+	 * reordered placeholders (each must still be there, once and in order). It does not catch every move: a
+	 * placeholder shifted to another spot that keeps the order goes back where it now stands.
 	 *
 	 * @param array<string,string> $saved Placeholder => original text, in mask() order.
-	 * @throws \UnexpectedValueException When the placeholders are not all there in order.
+	 * @throws \UnexpectedValueException When a placeholder is lost, copied or out of order.
 	 */
 	public static function unmask( string $work, string $token, array $saved, string $prefix ): string {
 		if ( array() === $saved ) {

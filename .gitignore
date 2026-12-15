@@ -6,3 +6,4 @@
 /.phpunit.cache/
 /composer.phar
 *.zip
+/.composer-cache/

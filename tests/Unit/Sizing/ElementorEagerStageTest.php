@@ -10,7 +10,7 @@ use PHPUnit\Framework\TestCase;
 
 final class ElementorEagerStageTest extends TestCase {
 
-	private const IMG1 = '(max-width: 767px) 100vw, (max-width: 1024px) 33vw, 377px';
+	private const IMG1 = '(max-width: 767px) 100vw, (max-width: 1024px) 34vw, 380px';
 
 	private string $json;
 
@@ -103,11 +103,11 @@ final class ElementorEagerStageTest extends TestCase {
 	public function test_post_data_loaded_and_decoded_once(): void {
 		$stage = $this->stage();
 		$body  = '';
-		for ( $i = 0; $i < 10; $i++ ) {
+		for ( $i = 0; $i < 8; $i++ ) {
 			$body .= self::widget( 0 === $i % 2 ? 'img1' : 'img2', self::EAGER );
 		}
 		$out = $stage->apply( self::page( $body ) . self::page( self::widget( 'img1', self::EAGER ), 8 ) );
-		$this->assertSame( 5, substr_count( $out, self::IMG1 ) );
+		$this->assertSame( 4, substr_count( $out, self::IMG1 ) );
 		$this->assertSame( array( 7, 8 ), $this->loads );
 	}
 
@@ -120,7 +120,7 @@ final class ElementorEagerStageTest extends TestCase {
 	public function test_devices_from_elementor_settings(): void {
 		$stage = $this->stage( static fn(): array => array( 1300, 1100, 700 ) );
 		$out   = $stage->apply( self::page( self::widget( 'img1', self::EAGER ) ) );
-		$this->assertStringContainsString( 'sizes="(max-width: 700px) 100vw, (max-width: 1100px) 33vw, 429px"', $out );
+		$this->assertStringContainsString( 'sizes="(max-width: 700px) 100vw, (max-width: 1100px) 34vw, 434px"', $out );
 	}
 
 	public function test_unknown_site_widths_change_nothing(): void {
@@ -139,7 +139,27 @@ final class ElementorEagerStageTest extends TestCase {
 	public function test_capped_by_img_width(): void {
 		$img = str_replace( 'width="1024"', 'width="300"', self::EAGER );
 		$out = $this->stage()->apply( self::page( self::widget( 'img1', $img ) ) );
-		$this->assertStringContainsString( 'sizes="(max-width: 300px) 100vw, (max-width: 767px) 300px, (max-width: 909px) 33vw, 300px"', $out );
+		$this->assertStringContainsString( 'sizes="(max-width: 300px) 100vw, (max-width: 767px) 300px, (max-width: 882px) 34vw, 300px"', $out );
+	}
+
+	public function test_at_most_ten_eager_images_per_page(): void {
+		$lazy = str_replace( '<img ', '<img loading="lazy" ', self::EAGER );
+		$body = str_repeat( self::widget( 'img1', $lazy ), 5 ) . str_repeat( self::widget( 'img1', self::EAGER ), 12 );
+		$out  = $this->stage()->apply( self::page( $body ) );
+		$this->assertSame( ElementorEagerStage::MAX_EAGER, substr_count( $out, 'sizes="' . self::IMG1 . '"' ), 'Lazy images do not count.' );
+		$this->assertSame( 5 + 2, substr_count( $out, 'sizes="(max-width: 1024px) 100vw, 1024px" fetchpriority' ), 'The lazy five and the last two keep WordPress sizes.' );
+		$this->assertStringEndsWith( str_repeat( self::widget( 'img1', self::EAGER ), 2 ) . '</div></div></div></section></div></body></html>', $out );
+	}
+
+	public function test_look_ahead_stops_at_the_next_widget(): void {
+		// Thousands of image widgets with no <img>: each look-ahead ends at the next widget, so the page is read once.
+		$empty = str_repeat( self::widget( 'img1', '' ), 5000 );
+		$html  = self::page( $empty . self::widget( 'img1', self::EAGER ) );
+		$start = hrtime( true );
+		$out   = $this->stage()->apply( $html );
+		$ms    = ( hrtime( true ) - $start ) / 1e6;
+		$this->assertStringContainsString( 'sizes="' . self::IMG1 . '"', $out );
+		$this->assertLessThan( 250, $ms, 'An unbounded look-ahead takes seconds here.' );
 	}
 
 	public function test_never_throws(): void {

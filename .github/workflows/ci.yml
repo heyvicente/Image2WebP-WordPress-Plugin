@@ -16,10 +16,18 @@ jobs:
           persist-credentials: false
       - name: Build the test image
         run: docker compose build
+      - name: Cache Composer downloads
+        uses: actions/cache@v4
+        with:
+          path: .composer-cache
+          key: composer-${{ runner.os }}-${{ hashFiles('composer.lock') }}
+          restore-keys: composer-${{ runner.os }}-
       - name: Install dependencies
-        run: docker compose run --rm test composer install
+        run: docker compose run --rm -e COMPOSER_CACHE_DIR=/app/.composer-cache test composer install
       - name: Tests
         run: docker compose run --rm test composer test
+      - name: Integration tests without Elementor
+        run: docker compose run --rm -e I2W_TESTS_NO_ELEMENTOR=1 test composer test:integration
       - name: Lint
         run: docker compose run --rm test composer lint
       - name: Release zip holds only the plugin

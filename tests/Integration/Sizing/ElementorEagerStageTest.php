@@ -12,7 +12,7 @@ use WP_UnitTestCase;
  */
 final class ElementorEagerStageTest extends WP_UnitTestCase {
 
-	private const IMG1 = '(max-width: 767px) 100vw, (max-width: 1024px) 33vw, 377px';
+	private const IMG1 = '(max-width: 767px) 100vw, (max-width: 1024px) 34vw, 380px';
 
 	private string $work;
 
@@ -25,7 +25,7 @@ final class ElementorEagerStageTest extends WP_UnitTestCase {
 	public function set_up(): void {
 		parent::set_up();
 		if ( ! did_action( 'elementor/loaded' ) ) {
-			$this->markTestSkipped( 'Elementor is not installed (composer install brings it as a dev dependency).' );
+			$this->markTestSkipped( 'Elementor is not loaded: not installed (composer install brings it), or I2W_TESTS_NO_ELEMENTOR is set.' );
 		}
 		// A site that has run Elementor has a kit (made on activation); its CSS needs one.
 		if ( ! get_option( \Elementor\Core\Kits\Manager::OPTION_ACTIVE ) ) {
@@ -219,7 +219,7 @@ final class ElementorEagerStageTest extends WP_UnitTestCase {
 		$this->assertSame( array( 1300, 1099, 799 ), ElementorEagerStage::elementorDevices() );
 		$out = $pipeline->process( $html );
 		$this->assertSame( 0, $this->queries() - $before, 'Kit and breakpoints come from memory.' );
-		$this->assertStringContainsString( 'sizes="(max-width: 799px) 100vw, (max-width: 1099px) 33vw, 429px"', self::img( $out, 'img1' ) );
+		$this->assertStringContainsString( 'sizes="(max-width: 799px) 100vw, (max-width: 1099px) 34vw, 434px"', self::img( $out, 'img1' ) );
 	}
 
 	public function test_default_kit_gives_default_widths(): void {
