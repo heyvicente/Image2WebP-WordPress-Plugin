@@ -17,6 +17,9 @@ final class Generation {
 	/** Minimum seconds between bumps during a long conversion run. */
 	public const THROTTLE = 900;
 
+	/** Single cron event that makes a throttled bump happen once the quiet time is over. */
+	public const EVENT = 'i2w_generation_bump';
+
 	/**
 	 * The current counter. Reads the autoloaded options only (wp_load_alloptions()), so it costs no database
 	 * query on a visitor request; the `option_*` filters are bypassed, like Settings::avif().
@@ -32,8 +35,9 @@ final class Generation {
 	}
 
 	/**
-	 * `i2w_batch_done` callback: bump when something converted, at most once per 15 minutes,
-	 * and always when the queue has just emptied.
+	 * `i2w_batch_done` callback: bump when something converted, at most once per 15 minutes (a one-image
+	 * upload batch also ends with an empty queue). A throttled bump is not lost: one trailing event makes
+	 * it when the 15 minutes are over, so the last conversions still show up.
 	 */
 	public static function on_batch_done( mixed $converted, mixed $remaining ): void {
 		if ( (int) $converted <= 0 ) {
@@ -41,8 +45,10 @@ final class Generation {
 		}
 		$all  = wp_load_alloptions();
 		$last = isset( $all[ self::AT_OPTION ] ) ? (int) maybe_unserialize( $all[ self::AT_OPTION ] ) : 0;
-		if ( 0 === (int) $remaining || time() - $last >= self::THROTTLE ) {
+		if ( time() - $last >= self::THROTTLE ) {
 			self::bump();
+		} elseif ( false === wp_next_scheduled( self::EVENT ) ) {
+			wp_schedule_single_event( $last + self::THROTTLE, self::EVENT );
 		}
 	}
 

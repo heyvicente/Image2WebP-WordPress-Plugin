@@ -119,7 +119,7 @@ final class StylesheetShadowTest extends WP_UnitTestCase {
 		touch( $old, time() - 8 * DAY_IN_SECONDS );
 		touch( $other, time() - 8 * DAY_IN_SECONDS );
 
-		touch( $path, filemtime( $path ) + 100 );
+		touch( $path, time() - 30 );
 		clearstatcache();
 		$two = $this->shadow_path_from( $this->stage()->apply( $tag ) );
 		$this->assertNotSame( $one, $two );
@@ -130,12 +130,75 @@ final class StylesheetShadowTest extends WP_UnitTestCase {
 		$this->assertFileExists( $other, 'Another stylesheet is never touched.' );
 
 		touch( $one, time() - 8 * DAY_IN_SECONDS );
-		$three = $this->css( 'elementor/css/post-8.css', '.a{background:url(' . $this->uploads_url . '/i2w-css-test/a.jpg) }' );
-		touch( $path, filemtime( $path ) + 200 );
+		touch( $path, time() - 20 );
 		clearstatcache();
 		$this->stage()->apply( $tag );
 		$this->assertFileDoesNotExist( $one );
-		$this->assertNotSame( '', $three );
+	}
+
+	public function test_only_the_newest_five_files_of_a_source_are_kept(): void {
+		$this->image( 'a.jpg' );
+		$url  = $this->css( 'elementor/css/post-15.css', '.a{background:url(' . $this->uploads_url . '/i2w-css-test/a.jpg)}' );
+		$path = $this->content_dir . '/' . $this->rel( $url );
+		wp_mkdir_p( $this->shadow_dir );
+		for ( $i = 1; $i <= 7; $i++ ) { // Seven recent files, oldest first (all under 7 days).
+			$f = $this->shadow_dir . '/' . md5( $path ) . '-' . $i . '-0.' . ( 0 === $i % 2 ? 'none' : 'css' );
+			file_put_contents( $f, '' );
+			touch( $f, time() - 7200 + $i * 10 );
+		}
+		$new = $this->shadow_path_from( $this->stage()->apply( '<link rel="stylesheet" href="' . $url . '">' ) );
+		$left = glob( $this->shadow_dir . '/' . md5( $path ) . '-*' );
+		$this->assertCount( 5, $left );
+		$this->assertContains( $new, $left, 'The file just written is kept.' );
+		$this->assertFileDoesNotExist( $this->shadow_dir . '/' . md5( $path ) . '-1-0.css' );
+		$this->assertFileDoesNotExist( $this->shadow_dir . '/' . md5( $path ) . '-2-0.none' );
+		$this->assertFileExists( $this->shadow_dir . '/' . md5( $path ) . '-7-0.css' );
+	}
+
+	public function test_freshly_written_source_is_skipped_without_a_marker(): void {
+		$this->image( 'a.jpg' );
+		$url  = $this->css( 'elementor/css/post-16.css', '.a{background:url(' . $this->uploads_url . '/i2w-css-test/a.jpg)}' );
+		$path = $this->content_dir . '/' . $this->rel( $url );
+		touch( $path, time() );
+		clearstatcache();
+		$tag = '<link rel="stylesheet" href="' . $url . '">';
+		$this->assertSame( $tag, $this->stage()->apply( $tag ) );
+		$this->assertSame( array(), glob( $this->shadow_dir . '/*.{css,none}', GLOB_BRACE ) );
+		touch( $path, time() - 10 );
+		$this->assertNotSame( $tag, $this->stage()->apply( $tag ), 'A later request shadows it.' );
+	}
+
+	public function test_integrity_links_are_left_alone(): void {
+		$this->image( 'a.jpg' );
+		$url = $this->css( 'elementor/css/post-17.css', '.a{background:url(' . $this->uploads_url . '/i2w-css-test/a.jpg)}' );
+		$tag = '<link rel="stylesheet" href="' . $url . '" integrity="sha384-abc" crossorigin="anonymous">';
+		$this->assertSame( $tag, $this->stage()->apply( $tag ) );
+	}
+
+	public function test_unwritable_existing_shadow_dir_warns_nothing_and_reads_nothing(): void {
+		$dir = '';
+		foreach ( array( '/sys/kernel', '/proc/sys', '/sys', '/dev/pts' ) as $candidate ) {
+			if ( is_dir( $candidate ) && ! is_writable( $candidate ) ) {
+				$dir = $candidate; // Exists, and not even root can write there.
+				break;
+			}
+		}
+		if ( '' === $dir ) {
+			$this->markTestSkipped( 'No existing folder that is reliably unwritable here.' );
+		}
+		$this->image( 'a.jpg' );
+		$url = $this->css( 'elementor/css/post-18.css', '.a{background:url(' . $this->uploads_url . '/i2w-css-test/a.jpg)}' );
+		$tag = '<link rel="stylesheet" href="' . $url . '">';
+		$warnings = array();
+		set_error_handler( static function ( int $no, string $msg ) use ( &$warnings ): bool {
+			$warnings[] = $msg;
+			return true;
+		} );
+		$stage = new StylesheetShadow( $this->rewriter(), $this->content_url, $this->content_dir, $dir, $this->shadow_url );
+		$out   = $stage->apply( $tag . $tag );
+		restore_error_handler();
+		$this->assertSame( $tag . $tag, $out );
+		$this->assertSame( array(), $warnings );
 	}
 
 	public function test_generation_bump_refreshes(): void {
@@ -182,6 +245,43 @@ final class StylesheetShadowTest extends WP_UnitTestCase {
 		$tag = '<link rel="stylesheet" href="' . $this->uploads_url . '/i2w-css-test/link.css">';
 		$this->assertSame( $tag, $this->stage()->apply( $tag ) );
 		unlink( $outside );
+	}
+
+	public function test_url_inside_strings_and_comments_is_not_touched(): void {
+		$this->image( 'a.jpg' );
+		$css = '.x:after{content:"url(x.png)";content:\'a url(y.png) b\'}/* url(z.png) */.a{background:url(' . $this->uploads_url . '/i2w-css-test/a.jpg)}.b{background:url(rel.png)}';
+		$url = $this->css( 'elementor/css/post-19.css', $css );
+		$got = (string) file_get_contents( $this->shadow_path_from( $this->stage()->apply( '<link rel="stylesheet" href="' . $url . '">' ) ) );
+		$this->assertStringContainsString( 'content:"url(x.png)"', $got );
+		$this->assertStringContainsString( "content:'a url(y.png) b'", $got );
+		$this->assertStringContainsString( '/* url(z.png) */', $got );
+		$this->assertStringContainsString( 'url("' . $this->uploads_url . '/elementor/css/rel.png")', $got );
+	}
+
+	public function test_image_set_bare_strings_become_absolute(): void {
+		$this->image( 'a.jpg' );
+		$css = '.a{background-image:image-set("../../i2w-css-test/a.jpg" 1x,\'b.png\' 2x)}.b{background:-webkit-image-set(url(c.png) 1x,url("../../i2w-css-test/a.jpg") 2x)}';
+		$url = $this->css( 'elementor/css/post-20.css', $css );
+		$got = (string) file_get_contents( $this->shadow_path_from( $this->stage()->apply( '<link rel="stylesheet" href="' . $url . '">' ) ) );
+		$this->assertStringContainsString( 'image-set("' . $this->uploads_url . '/i2w-css-test/a.jpg.webp" 1x,"' . $this->uploads_url . '/elementor/css/b.png" 2x)', $got );
+		$this->assertStringContainsString( 'url("' . $this->uploads_url . '/elementor/css/c.png") 1x,url("' . $this->uploads_url . '/i2w-css-test/a.jpg.webp") 2x', $got );
+	}
+
+	public function test_symlinked_uploads_folder_is_an_allowed_root(): void {
+		$this->image( 'a.jpg' );
+		$ext = sys_get_temp_dir() . '/i2w-ext-' . bin2hex( random_bytes( 4 ) );
+		mkdir( $ext );
+		$f = $ext . '/s.css';
+		file_put_contents( $f, '.a{background:url(' . $this->uploads_url . '/i2w-css-test/a.jpg)}' );
+		touch( $f, time() - 60 );
+		symlink( $ext, $this->work . '/linked' );
+		$tag   = '<link rel="stylesheet" href="' . $this->uploads_url . '/i2w-css-test/linked/s.css">';
+		$plain = $this->stage();
+		$this->assertSame( $tag, $plain->apply( $tag ), 'Without the uploads root a link out of the content folder is refused.' );
+		$stage = new StylesheetShadow( $this->rewriter(), $this->content_url, $this->content_dir, $this->shadow_dir, $this->shadow_url, null, null, $this->uploads_url, $this->work . '/linked' );
+		$this->assertStringContainsString( $this->shadow_url, $stage->apply( $tag ) );
+		unlink( $f );
+		rmdir( $ext );
 	}
 
 	public function test_oversized_css_left_alone(): void {
@@ -247,21 +347,25 @@ final class StylesheetShadowTest extends WP_UnitTestCase {
 
 	// ---------- generation wiring ----------
 
-	public function test_batch_done_bumps_throttled_and_always_at_the_end(): void {
+	public function test_batch_done_bumps_once_per_fifteen_minutes_with_a_trailing_event(): void {
+		wp_clear_scheduled_hook( Generation::EVENT );
 		$this->assertSame( 0, Generation::current() );
 		do_action( 'i2w_batch_done', 0, 5 );
 		$this->assertSame( 0, Generation::current(), 'Nothing converted: no bump.' );
+		$this->assertFalse( wp_next_scheduled( Generation::EVENT ) );
 		do_action( 'i2w_batch_done', 3, 5 );
 		$this->assertSame( 1, Generation::current() );
+		$at = (int) get_option( Generation::AT_OPTION );
+		do_action( 'i2w_batch_done', 1, 0 ); // A one-image upload batch ends with an empty queue.
 		do_action( 'i2w_batch_done', 3, 5 );
-		$this->assertSame( 1, Generation::current(), 'Throttled to once per 15 minutes.' );
-		do_action( 'i2w_batch_done', 3, 0 );
-		$this->assertSame( 2, Generation::current(), 'Finishing the queue always bumps.' );
+		$this->assertSame( 1, Generation::current(), 'All bumps are throttled, queue-empty ones too.' );
+		$this->assertSame( $at + Generation::THROTTLE, wp_next_scheduled( Generation::EVENT ), 'One trailing event, no duplicates.' );
+		do_action( Generation::EVENT );
+		$this->assertSame( 2, Generation::current(), 'The trailing event bumps.' );
 		update_option( Generation::AT_OPTION, time() - 16 * MINUTE_IN_SECONDS, true );
 		do_action( 'i2w_batch_done', 1, 4 );
 		$this->assertSame( 3, Generation::current() );
-		do_action( 'i2w_batch_done', 0, 0 );
-		$this->assertSame( 3, Generation::current() );
+		wp_clear_scheduled_hook( Generation::EVENT );
 	}
 
 	public function test_generation_options_are_autoloaded(): void {
@@ -329,6 +433,7 @@ final class StylesheetShadowTest extends WP_UnitTestCase {
 		}
 		wp_mkdir_p( dirname( $path ) );
 		file_put_contents( $path, $body );
+		touch( $path, time() - 60 ); // A source touched in the last two seconds may be half written and is skipped.
 		return $url;
 	}
 

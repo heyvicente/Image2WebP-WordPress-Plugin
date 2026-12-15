@@ -26,17 +26,25 @@ final class StylesheetShadow implements Stage {
 	private const MAX_NEW_PER_REQUEST = 3;
 	private const MAX_BYTES           = 2097152;
 	private const KEEP_SECONDS        = 604800;
+	private const KEEP_NEWEST         = 5;
 
 	private const TAG  = '~<link(?=[\s/>])(?:[^>"\']++|"[^"]*+"|\'[^\']*+\')*+>~i';
 	private const ATTR = '~([^\s"\'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s"\'>]+)))?~';
-	private const CSS_URL = '~@import\s*(["\'])((?:[^"\'\\\\\n]|\\\\[0-9a-f]{1,6}\s?|\\\\.)*)\1'
-		. '|url\(\s*(?:"((?:[^"\\\\\n]|\\\\[0-9a-f]{1,6}\s?|\\\\.)*)"|\'((?:[^\'\\\\\n]|\\\\[0-9a-f]{1,6}\s?|\\\\.)*)\'|((?:[^)\s"\'\\\\]|\\\\[0-9a-f]{1,6}\s?|\\\\.)*))\s*\)~is';
+	// Comments and quoted strings first (left untouched), then @import, image-set() with bare strings, and url().
+	private const CSS_URL = '~/\*(?:[^*]|\*(?!/))*+(?:\*/|$)'
+		. '|@import\s*(["\'])((?:[^"\'\\\\\n]|\\\\[0-9a-f]{1,6}\s?|\\\\.)*)\1'
+		. '|(?:-webkit-)?image-set\(((?:[^()"\']++|"(?:[^"\\\\\n]|\\\\.)*+"|\'(?:[^\'\\\\\n]|\\\\.)*+\'|url\((?:[^)"\']++|"(?:[^"\\\\\n]|\\\\.)*+"|\'(?:[^\'\\\\\n]|\\\\.)*+\')*+\))*+)\)'
+		. '|url\(\s*(?:"((?:[^"\\\\\n]|\\\\[0-9a-f]{1,6}\s?|\\\\.)*)"|\'((?:[^\'\\\\\n]|\\\\[0-9a-f]{1,6}\s?|\\\\.)*)\'|((?:[^)\s"\'\\\\]|\\\\[0-9a-f]{1,6}\s?|\\\\.)*))\s*\)'
+		. '|"(?:[^"\\\\\n]|\\\\.)*+"|\'(?:[^\'\\\\\n]|\\\\.)*+\'~is';
 
 	private string $host;
 	private string $port;
 	private string $path;
 	private string $origin;
 	private string $contentDir;
+	private string $uploadsPath = '';
+	private string $uploadsDir  = '';
+	private ?bool $writable     = null;
 	private string $shadowDir;
 	private string $pluginDir;
 	private int $budget = self::MAX_NEW_PER_REQUEST;
@@ -55,7 +63,9 @@ final class StylesheetShadow implements Stage {
 		string $shadowDir,
 		private string $shadowUrl,
 		private ?\Closure $generation = null,
-		?string $pluginDir = null
+		?string $pluginDir = null,
+		?string $uploadsUrl = null,
+		?string $uploadsDir = null
 	) {
 		$parts            = parse_url( $contentUrl );
 		$this->host       = strtolower( (string) ( $parts['host'] ?? '' ) );
@@ -68,6 +78,10 @@ final class StylesheetShadow implements Stage {
 		// Only meaningful when the plugin lives inside the content folder (a checkout that holds WordPress would exclude everything).
 		$this->pluginDir = str_starts_with( $pluginDir, $this->contentDir . '/' ) ? $pluginDir : '';
 		$this->shadowUrl  = rtrim( $shadowUrl, '/' );
+		if ( null !== $uploadsUrl && null !== $uploadsDir ) {
+			$this->uploadsPath = rtrim( (string) ( parse_url( $uploadsUrl )['path'] ?? '' ), '/' );
+			$this->uploadsDir  = rtrim( $uploadsDir, '/\\' );
+		}
 	}
 
 	public function apply( string $html ): string {
@@ -97,6 +111,9 @@ final class StylesheetShadow implements Stage {
 		$href = null;
 		foreach ( $found as $a ) {
 			$name = strtolower( $a[1][0] );
+			if ( 'integrity' === $name ) {
+				return $tag; // A hash of the original file: the copy would fail it.
+			}
 			if ( 'rel' !== $name && 'as' !== $name && 'href' !== $name ) {
 				continue;
 			}
@@ -155,8 +172,15 @@ final class StylesheetShadow implements Stage {
 
 	private function forPath( string $path ): ?string {
 		$prefix = $this->path . '/';
+		$root   = $this->contentDir;
+		$urlBase = $this->path;
 		if ( ! str_starts_with( $path, $prefix ) ) {
-			return null;
+			if ( '' === $this->uploadsPath || ! str_starts_with( $path, $this->uploadsPath . '/' ) ) {
+				return null;
+			}
+			$prefix = $this->uploadsPath . '/'; // Uploads outside the content folder (Bedrock and similar).
+			$root   = $this->uploadsDir;
+			$urlBase = $this->uploadsPath;
 		}
 		$enc = substr( $path, strlen( $prefix ) );
 		$rel = rawurldecode( $enc );
@@ -168,7 +192,7 @@ final class StylesheetShadow implements Stage {
 				return null;
 			}
 		}
-		$file = $this->contentDir . '/' . $rel;
+		$file = $root . '/' . $rel;
 		if ( $this->excluded( $file ) ) {
 			return null;
 		}
@@ -182,9 +206,10 @@ final class StylesheetShadow implements Stage {
 			$base = md5( $file ) . '-' . $mtime . '-' . $this->generation();
 			if ( is_file( $this->shadowDir . '/' . $base . '.css' ) ) {
 				$name = $base . '.css';
-			} elseif ( ! is_file( $this->shadowDir . '/' . $base . '.none' ) && $this->budget > 0 ) {
+			} elseif ( ! is_file( $this->shadowDir . '/' . $base . '.none' ) && $this->budget > 0 && $mtime < time() - 2 ) {
+				// A source changed in the last two seconds may be half written: look again on a later request.
 				--$this->budget;
-				$name = $this->generate( $file, $base, $enc );
+				$name = $this->generate( $file, $base, $urlBase . ( str_contains( $enc, '/' ) ? '/' . dirname( $enc ) : '' ) );
 			}
 		}
 		$this->fileMemo[ $file ] = $name;
@@ -205,21 +230,22 @@ final class StylesheetShadow implements Stage {
 	}
 
 	/** Builds the shadow (or the marker) for one source file. Returns the shadow file name or null. */
-	private function generate( string $file, string $base, string $encRel ): ?string {
-		$real    = realpath( $file );
-		$content = realpath( $this->contentDir );
-		if ( false === $real || false === $content || ! str_starts_with( $real, $content . DIRECTORY_SEPARATOR ) || ! is_file( $real ) || $this->excluded( $real ) ) {
+	private function generate( string $file, string $base, string $dirPath ): ?string {
+		if ( ! $this->shadowDirWritable() ) {
+			return null; // Before any read: a disk that cannot be written to must cost nothing.
+		}
+		$real  = realpath( $file );
+		$roots = array_filter( array( realpath( $this->contentDir ), '' !== $this->uploadsDir ? realpath( $this->uploadsDir ) : false ) );
+		if ( false === $real || ! is_file( $real ) || $this->excluded( $real ) ) {
 			return null;
+		}
+		$inside = false;
+		foreach ( $roots as $root ) {
+			$inside = $inside || str_starts_with( $real, $root . DIRECTORY_SEPARATOR );
 		}
 		$shadowReal = realpath( $this->shadowDir );
-		if ( false !== $shadowReal && str_starts_with( $real, $shadowReal . DIRECTORY_SEPARATOR ) ) {
+		if ( ! $inside || ( false !== $shadowReal && str_starts_with( $real, $shadowReal . DIRECTORY_SEPARATOR ) ) ) {
 			return null;
-		}
-		if ( ! is_dir( $this->shadowDir ) && ! wp_mkdir_p( $this->shadowDir ) ) {
-			return null;
-		}
-		if ( ! is_file( $this->shadowDir . '/index.php' ) ) {
-			@file_put_contents( $this->shadowDir . '/index.php', "<?php\n// Silence is golden.\n" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
 		}
 
 		$none = $this->shadowDir . '/' . $base . '.none';
@@ -228,11 +254,11 @@ final class StylesheetShadow implements Stage {
 			return $this->mark( $file, $none );
 		}
 		$css = file_get_contents( $real ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
-		if ( false === $css || strlen( $css ) > self::MAX_BYTES ) {
-			return null;
+		clearstatcache( true, $real );
+		if ( false === $css || strlen( $css ) !== filesize( $real ) ) {
+			return null; // Being written right now: try again later, without a marker.
 		}
 
-		$dirPath = $this->path . ( str_contains( $encRel, '/' ) ? '/' . dirname( $encRel ) : '' );
 		$full    = $this->absolutize( $css, $dirPath );
 		$swapped = $this->rewriter->rewrite( $full, \Image2WebP\Format::Webp );
 		if ( $swapped === $full ) {
@@ -244,7 +270,10 @@ final class StylesheetShadow implements Stage {
 			AtomicWriter::write(
 				$this->shadowDir . '/' . $name,
 				static function ( string $tmp ) use ( $swapped ): void {
-					file_put_contents( $tmp, $swapped ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+					$written = @file_put_contents( $tmp, $swapped ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+					if ( strlen( $swapped ) !== $written ) {
+						throw new \RuntimeException( 'Short write.' ); // Never publish a truncated stylesheet.
+					}
 				}
 			);
 		} catch ( \Throwable ) {
@@ -252,6 +281,17 @@ final class StylesheetShadow implements Stage {
 		}
 		$this->prune( $file, $name );
 		return $name;
+	}
+
+	/** Once per request: the shadow folder exists (with its index.php) and can be written to. */
+	private function shadowDirWritable(): bool {
+		if ( null === $this->writable ) {
+			$this->writable = ( is_dir( $this->shadowDir ) || wp_mkdir_p( $this->shadowDir ) ) && is_writable( $this->shadowDir );
+			if ( $this->writable && ! is_file( $this->shadowDir . '/index.php' ) ) {
+				@file_put_contents( $this->shadowDir . '/index.php', "<?php\n// Silence is golden.\n" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+			}
+		}
+		return $this->writable;
 	}
 
 	/** Writes the empty "nothing to swap" marker. Always returns null: the link stays as it is. */
@@ -263,19 +303,28 @@ final class StylesheetShadow implements Stage {
 	}
 
 	/**
-	 * Removes this stylesheet's shadows and markers that are over 7 days old. Newer ones stay: page caches
-	 * keep HTML that points at them.
+	 * Removes this stylesheet's other shadows and markers that are over 7 days old or not among the newest
+	 * five. Newer ones stay: page caches keep HTML that points at them. The file just written stays always.
 	 */
 	private function prune( string $file, string $keep ): void {
 		$limit = time() - self::KEEP_SECONDS;
-		foreach ( (array) glob( $this->shadowDir . '/' . md5( $file ) . '-*' ) as $old ) {
-			$name = basename( (string) $old );
-			if ( $name === $keep || ! preg_match( '~\.(?:css|none)$~', $name ) ) {
-				continue;
+		$found = array();
+		foreach ( (array) glob( $this->shadowDir . '/' . md5( $file ) . '-*' ) as $path ) {
+			$name = basename( (string) $path );
+			$time = preg_match( '~\.(?:css|none)$~', $name ) ? @filemtime( $path ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			if ( false !== $time ) {
+				$found[ $name ] = $time;
 			}
-			$time = @filemtime( $old ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-			if ( false !== $time && $time < $limit ) {
-				@unlink( $old ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.unlink_unlink
+		}
+		uksort(
+			$found,
+			static fn( string $a, string $b ): int => array( $found[ $b ], $b ) <=> array( $found[ $a ], $a )
+		);
+		$rank = 0;
+		foreach ( $found as $name => $time ) {
+			++$rank;
+			if ( $name !== $keep && ( $time < $limit || $rank > self::KEEP_NEWEST ) ) {
+				@unlink( $this->shadowDir . '/' . $name ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.unlink_unlink
 			}
 		}
 	}
@@ -288,10 +337,17 @@ final class StylesheetShadow implements Stage {
 		$out = preg_replace_callback(
 			self::CSS_URL,
 			function ( array $m ) use ( $dirPath ): string {
+				$first = $m[0][0];
+				if ( '/' === $first || '"' === $first || "'" === $first ) {
+					return $m[0]; // A comment or a plain string: never touched.
+				}
+				if ( '' !== ( $m[3] ?? '' ) || 'i' === strtolower( $first ) || '-' === $first ) {
+					return $this->imageSet( $m[0], $m[3] ?? '', $dirPath );
+				}
 				if ( '' !== ( $m[1] ?? '' ) ) {
 					$raw = $m[2];
 				} else {
-					$raw = '' !== ( $m[3] ?? '' ) ? $m[3] : ( '' !== ( $m[4] ?? '' ) ? $m[4] : ( $m[5] ?? '' ) );
+					$raw = '' !== ( $m[4] ?? '' ) ? $m[4] : ( '' !== ( $m[5] ?? '' ) ? $m[5] : ( $m[6] ?? '' ) );
 				}
 				$value = $this->unescape( $raw );
 				$new   = $this->resolve( $value, $dirPath );
@@ -306,6 +362,24 @@ final class StylesheetShadow implements Stage {
 			$css
 		);
 		return $out ?? $css;
+	}
+
+	/** image-set(): bare strings become absolute, nested url() tokens are handled as anywhere else. */
+	private function imageSet( string $whole, string $inner, string $dirPath ): string {
+		$open = substr( $whole, 0, (int) strpos( $whole, '(' ) + 1 );
+		$new  = preg_replace_callback(
+			'~url\((?:[^)"\']++|"(?:[^"\\\\\n]|\\\\.)*+"|\'(?:[^\'\\\\\n]|\\\\.)*+\')*+\)|"((?:[^"\\\\\n]|\\\\.)*+)"|\'((?:[^\'\\\\\n]|\\\\.)*+)\'~i',
+			function ( array $m ) use ( $dirPath ): string {
+				if ( 'u' === strtolower( $m[0][0] ) ) {
+					return $this->absolutize( $m[0], $dirPath );
+				}
+				$raw = '' !== ( $m[1] ?? '' ) ? $m[1] : ( $m[2] ?? '' );
+				$new = $this->resolve( $this->unescape( $raw ), $dirPath );
+				return null === $new ? $m[0] : '"' . addcslashes( $new, '"\\' ) . '"';
+			},
+			$inner
+		);
+		return $open . ( $new ?? $inner ) . ')';
 	}
 
 	/** The absolute form of a url() value, or null to leave the token alone. */

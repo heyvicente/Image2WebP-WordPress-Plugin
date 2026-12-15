@@ -58,6 +58,7 @@ final class PerformanceTest extends TestCase {
 		for ( $i = 0; $i < 10; $i++ ) {
 			$body = 0 === $i % 2 ? '.a{color:red}/*' . $i . '*/' : '.a{background:url(../a.jpg)}/*' . $i . '*/';
 			file_put_contents( $dir . '/uploads/css/s' . $i . '.css', $body );
+			touch( $dir . '/uploads/css/s' . $i . '.css', time() - 60 );
 			$links .= '<link rel="stylesheet" id="s' . $i . '" href="' . $base . '/uploads/css/s' . $i . '.css?ver=1.2" media="all">';
 		}
 		$html  = str_replace( '</head>', $links . '</head>', $html );
