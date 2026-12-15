@@ -45,6 +45,34 @@ final class UrlRewriterTest extends TestCase {
 		return $base . '/2026/12/' . $file;
 	}
 
+	public function test_skip_callback_asked_once_per_url_for_every_format(): void {
+		$asked = array();
+		$rw    = $this->rw( self::BASE, static function ( string $url ) use ( &$asked ): bool {
+			$asked[] = $url;
+			return false;
+		} );
+		$rw->sibling( $this->u( 'a.jpg' ) . '?v=1', Format::Avif );
+		$rw->sibling( $this->u( 'a.jpg' ), Format::Webp );
+		$this->assertSame( 'src="' . $this->u( 'a.jpg.webp' ) . '"', $rw->rewrite( 'src="' . $this->u( 'a.jpg' ) . '"' ) );
+		$this->assertSame( array( $this->u( 'a.jpg' ) ), $asked );
+	}
+
+	public function test_resolver_fast_path_and_full_parse_agree(): void {
+		$r = new SiblingResolver( self::BASE, $this->dir );
+		$forms = array(
+			$this->u( 'a.jpg' ), 'http://ex.test/wp-content/uploads/2026/12/a.jpg', '//ex.test/wp-content/uploads/2026/12/a.jpg',
+			'HTTPS://EX.TEST/wp-content/uploads/2026/12/a.jpg', 'https:\\/\\/ex.test\\/wp-content\\/uploads\\/2026\\/12\\/a.jpg',
+			'https://ex.test/wp-content/uploads/2026\\/12\\/a.jpg',
+		);
+		foreach ( $forms as $url ) {
+			$this->assertSame( substr( $url, 0, -4 ) . '.jpg.webp', $r->sibling( $url, Format::Webp ), $url );
+		}
+		foreach ( array( '2026/12/../12/a.jpg', '2026/./12/a.jpg', '2026/12/%2E%2E/12/a.jpg', '2026/12/a.jpg%00' ) as $rel ) {
+			$this->assertNull( $r->sibling( self::BASE . '/' . $rel, Format::Webp ), $rel );
+		}
+		$this->assertSame( $this->u( 'my%20photo.jpg.webp' ), $r->sibling( $this->u( 'my%20photo.jpg' ), Format::Webp ) );
+	}
+
 	public function test_swaps_src_and_srcset(): void {
 		$in = '<img src="' . $this->u( 'a.jpg' ) . '" srcset="' . $this->u( 'a.jpg' ) . ' 1x">';
 		$this->assertSame( 2, substr_count( $this->rw()->rewrite( $in ), 'a.jpg.webp' ) );

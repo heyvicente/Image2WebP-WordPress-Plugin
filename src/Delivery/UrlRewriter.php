@@ -22,6 +22,9 @@ final class UrlRewriter {
 	/** @var array<string,?string> */
 	private array $memo = array();
 
+	/** @var array<string,bool> URL (as written) => kept by the skip callback. The same for every format. */
+	private array $skipped = array();
+
 	/**
 	 * @param \Closure|null $skip fn(string $url): bool, given the unescaped URL.
 	 */
@@ -62,11 +65,19 @@ final class UrlRewriter {
 		}
 		$main   = substr( $url, 0, strcspn( $url, '?#' ) );
 		$result = null;
-		if ( preg_match( '~\.(?:jpe?g|png)$~i', $main ) && ( null === $this->skip || ! ( $this->skip )( str_replace( '\\/', '/', $main ) ) ) ) {
+		if ( preg_match( '~\.(?:jpe?g|png)$~i', $main ) && ! $this->skips( $main ) ) {
 			$result = $this->resolver->sibling( $url, $f );
 		}
 		$this->memo[ $key ] = $result;
 		return $result;
+	}
+
+	/** Whether the skip callback keeps this URL (no query part), asked once per URL whatever the format. */
+	private function skips( string $url ): bool {
+		if ( null === $this->skip ) {
+			return false;
+		}
+		return $this->skipped[ $url ] ??= (bool) ( $this->skip )( str_replace( '\\/', '/', $url ) );
 	}
 
 	public function rewrite( string $text, Format $f = Format::Webp ): string {
@@ -88,7 +99,7 @@ final class UrlRewriter {
 					return $this->memo[ $key ] . $tail;
 				}
 				$result = $url;
-				if ( null === $this->skip || ! ( $this->skip )( str_replace( '\\/', '/', $url ) ) ) {
+				if ( ! $this->skips( $url ) ) {
 					$result = $this->resolver->sibling( $url, $f ) ?? $url;
 				}
 				$this->memo[ $key ] = $result;

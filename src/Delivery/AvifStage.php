@@ -43,6 +43,12 @@ final class AvifStage implements MaskedStage {
 
 	private const ENTITY_QUOTE = '&quot;|&#0*34;|&#x0*22;|&apos;|&#0*39;|&#x0*27;';
 
+	// HtmlScanner::TAG, except that a tag other than <img> with no "url(" in its attributes is skipped inside
+	// PCRE (no PHP call): tag() would return it unchanged. Same tag shape, so the tags matched are the same.
+	// Groups: 1 the tag name, 2 the attributes.
+	private const TAG = '~<(?!img(?=[\s/>]))[a-z][^\s>/<]*+(?:[^>"\'<u]++|u(?!rl\()|"(?:[^"u]++|u(?!rl\())*+"|\'(?:[^\'u]++|u(?!rl\())*+\')*+>(*SKIP)(*FAIL)'
+		. '|<([a-z][^\s>/<]*+)((?:[^>"\'<]++|"[^"]*+"|\'[^\']*+\')*+)>~i';
+
 
 	public function __construct( private SiblingResolver $resolver, private UrlRewriter $rewriter ) {}
 
@@ -87,7 +93,7 @@ final class AvifStage implements MaskedStage {
 
 	private function run( string $work ): ?string {
 		return preg_replace_callback(
-			HtmlScanner::TAG,
+			self::TAG,
 			function ( array $m ): string {
 				// Cheap exit for every tag that is neither an img nor carries a style attribute.
 				if ( 0 !== strcasecmp( $m[1], 'img' ) && false === stripos( $m[2], 'style' ) ) {
@@ -142,7 +148,7 @@ final class AvifStage implements MaskedStage {
 		$srcset = null;
 		$sizes  = null;
 		foreach ( $list as $a ) {
-			if ( preg_match( HtmlScanner::LAZY, $a['name'] ) ) {
+			if ( str_starts_with( $a['name'], 'data-' ) && preg_match( HtmlScanner::LAZY, $a['name'] ) ) {
 				return $tag; // A lazy-loader owns this image.
 			}
 			if ( 'src' === $a['name'] && null === $src ) {
