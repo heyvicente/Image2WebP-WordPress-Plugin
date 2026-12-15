@@ -49,7 +49,8 @@ The plugin picks the smallest file that still looks the same as the original: it
 
 - [ ] Tick **Also make AVIF copies** under **Media → Image2WebP**, click **Save settings**, and wait for the status to say **All done** again.
 - [ ] Visit the pages from section 3 in the latest Safari, Chrome and Firefox. Images show and look right, and the layout hasn't moved.
-- [ ] If anything looks off, untick AVIF again. Pages go straight back to WebP.
+- [ ] With the site's page cache on, visit a cached page in a private window right after saving. It already uses the new markup (look for `.avif` in the Network tab): turning AVIF on or off clears the page cache by itself.
+- [ ] If anything looks off, untick AVIF again and save. Pages go straight back to WebP, cached pages included.
 
 ## 7. Real page speed
 
@@ -86,10 +87,12 @@ Once a newer version has been published on GitHub:
 - [ ] **Dashboard → Updates** offers the new Image2WebP version, and updating works.
 - [ ] Right after a new release is published, clicking **Check again** on **Dashboard → Updates** shows it straight away.
 
-## 13. Switching off and removing
+## 13. Deleting images, switching off and removing
+
+- [ ] Delete a converted image in **Media → Library** (choose **Delete permanently**). Using the host's file manager or FTP, check its month folder in `wp-content/uploads`: its `.webp` and `.avif` copies are gone too.
 
 - [ ] **Deactivate** the plugin. Reload the pages from section 3: they show the original JPEG and PNG images, nothing is broken, and backgrounds still appear (the page styles go back to the originals too).
-- [ ] Activate it again, then deactivate and click **Delete**. Using the host's file manager or FTP, look in `wp-content/uploads`: no `.webp` or `.avif` files made by the plugin remain, the `image2webp` folder is gone, and all the original images are still there and open normally.
+- [ ] Turn off and remove any other image optimiser first: their own WebP files are left alone by design, so they would still show up below. Then activate Image2WebP again, deactivate it and click **Delete**. Using the host's file manager or FTP, look in `wp-content/uploads`: no `.webp` or `.avif` files made by the plugin remain, the `image2webp` folder is gone, and all the original images are still there and open normally.
 
 ## 14. Other page builders
 

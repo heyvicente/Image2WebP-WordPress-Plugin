@@ -240,6 +240,32 @@ final class SettingsPageTest extends WP_UnitTestCase {
 		$this->assertStringContainsString( 'i2w_notice=saved', $url );
 	}
 
+	public function test_turning_avif_on_or_off_purges_page_caches_and_other_saves_do_not(): void {
+		$this->caps( true );
+		$purges = 0;
+		add_action(
+			'i2w_purge_caches_done',
+			static function () use ( &$purges ): void {
+				++$purges;
+			}
+		);
+		$save = function ( array $fields ): void {
+			$this->post( 'i2w_save', $fields );
+			$this->redirected( [ SettingsPage::class, 'save' ] );
+		};
+
+		$save( [ 'mode' => 'normal', 'avif' => '1' ] );
+		$this->assertTrue( ( new Settings() )->avif() );
+		$this->assertSame( 1, $purges, 'AVIF on: <picture> markup appears, so cached pages are purged.' );
+		$save( [ 'mode' => 'gentle', 'avif' => '1' ] );
+		$this->assertSame( 1, $purges, 'Only the speed changed: the pages are the same.' );
+		$save( [ 'mode' => 'gentle' ] );
+		$this->assertFalse( ( new Settings() )->avif() );
+		$this->assertSame( 2, $purges, 'AVIF off: purged again.' );
+		$save( [ 'mode' => 'normal' ] );
+		$this->assertSame( 2, $purges );
+	}
+
 	public function test_array_input_causes_no_warnings(): void {
 		$this->caps( true );
 		$this->post( 'i2w_save', [ 'mode' => [ 'x' ], 'avif' => [ '1' ] ] );

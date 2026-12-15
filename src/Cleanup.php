@@ -185,6 +185,15 @@ final class Cleanup {
 			}
 		}
 
+		// Their image-editor backups go too, so a later "Restore original" never points at a deleted file.
+		$backups = get_post_meta( $id, '_wp_attachment_backup_sizes', true );
+		if ( is_array( $backups ) ) {
+			$kept = array_filter( $backups, static fn( $key ): bool => ! self::isExtraBackup( (string) $key ), ARRAY_FILTER_USE_KEY );
+			if ( count( $kept ) !== count( $backups ) ) {
+				[] === $kept ? delete_post_meta( $id, '_wp_attachment_backup_sizes' ) : update_post_meta( $id, '_wp_attachment_backup_sizes', $kept );
+			}
+		}
+
 		delete_post_meta( $id, Record::STATE_META );
 		delete_post_meta( $id, Queue::UPLOADING_SINCE );
 		delete_post_meta( $id, Record::META );
@@ -192,15 +201,25 @@ final class Cleanup {
 
 	/**
 	 * `delete_attachment` (before core deletes the meta and WordPress's own files): deletes the image's WebP and
-	 * AVIF copies. The extra size files themselves are left to core, which deletes every size in the metadata.
-	 * Reads only meta WordPress has already loaded for the deletion: no query. Never throws.
+	 * AVIF copies. The extra size files themselves are left to core, which deletes every size in the metadata
+	 * and every edit backup. Reads meta WordPress has already loaded for the deletion, plus one query when the
+	 * image has a record: an attachment sharing the same file (a WPML or Polylang media translation) still
+	 * shows those copies, so they stay. Never throws.
 	 */
 	public static function onDeleteAttachment( $id ): void {
+		global $wpdb;
 		try {
 			$id   = (int) $id;
 			$base = self::basedir();
 			$file = get_attached_file( $id, true );
 			if ( $id <= 0 || null === $base || ! is_string( $file ) || '' === $file || ! metadata_exists( 'post', $id, Record::META ) ) {
+				return;
+			}
+			$stored = (string) get_post_meta( $id, '_wp_attached_file', true );
+			$shared = '' !== $stored && null !== $wpdb->get_var(
+				$wpdb->prepare( "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = '_wp_attached_file' AND meta_value = %s AND post_id <> %d LIMIT 1", $stored, $id )
+			);
+			if ( $shared ) {
 				return;
 			}
 			$meta = wp_get_attachment_metadata( $id, true );
@@ -211,29 +230,39 @@ final class Cleanup {
 	}
 
 	/**
-	 * Deletes the copies listed in an image's record and, with $extraSizeFiles, the files of its extra sizes.
-	 * WordPress's own files (the original, the scaled copy, edit backups and every size that is not ours) are
-	 * never deleted, even when a record names them.
+	 * Deletes the copies listed in an image's record and, with $extraSizeFiles, the files of its extra sizes
+	 * (current ones and those kept as image-editor backups). WordPress's own files (the original, the scaled
+	 * copy, every size that is not ours and every backup that is not ours) are never deleted, even when a
+	 * record or one of our sizes names them.
 	 *
 	 * @param array<string,mixed> $meta
 	 */
 	private static function deleteOurFiles( int $id, string $base, string $dir, string $file, array $meta, bool $extraSizeFiles ): void {
 		$sizes     = is_array( $meta['sizes'] ?? null ) ? $meta['sizes'] : [];
 		$protected = [ basename( $file ) ];
+		$extra     = [];
 		foreach ( [ $meta['file'] ?? '', $meta['original_image'] ?? '' ] as $name ) {
 			if ( is_string( $name ) && '' !== $name ) {
 				$protected[] = basename( $name );
 			}
 		}
 		foreach ( $sizes as $name => $size ) {
-			if ( ! self::isExtra( (string) $name ) && is_array( $size ) && isset( $size['file'] ) ) {
-				$protected[] = basename( (string) $size['file'] );
+			if ( is_array( $size ) && isset( $size['file'] ) ) {
+				if ( self::isExtra( (string) $name ) ) {
+					$extra[] = basename( (string) $size['file'] );
+				} else {
+					$protected[] = basename( (string) $size['file'] );
+				}
 			}
 		}
 		$backups = get_post_meta( $id, '_wp_attachment_backup_sizes', true );
-		foreach ( is_array( $backups ) ? $backups : [] as $size ) {
+		foreach ( is_array( $backups ) ? $backups : [] as $key => $size ) {
 			if ( is_array( $size ) && isset( $size['file'] ) ) {
-				$protected[] = basename( (string) $size['file'] );
+				if ( self::isExtraBackup( (string) $key ) ) {
+					$extra[] = basename( (string) $size['file'] );
+				} else {
+					$protected[] = basename( (string) $size['file'] );
+				}
 			}
 		}
 
@@ -246,12 +275,19 @@ final class Cleanup {
 		if ( ! $extraSizeFiles ) {
 			return;
 		}
-		foreach ( $sizes as $name => $size ) {
-			$sizeFile = self::isExtra( (string) $name ) && is_array( $size ) ? basename( (string) ( $size['file'] ?? '' ) ) : '';
+		foreach ( array_unique( $extra ) as $sizeFile ) {
 			if ( '' !== $sizeFile && ! in_array( $sizeFile, $protected, true ) ) {
 				self::deleteFile( $dir . '/' . $sizeFile, $base );
 			}
 		}
+	}
+
+	/**
+	 * An image-editor backup entry of one of our extra sizes. Core names them "i2w-450-orig" on the first edit,
+	 * "i2w-450-e1700000000000" on later ones, and "i2w-450-1700000000" when "Restore original" moves them aside.
+	 */
+	private static function isExtraBackup( string $key ): bool {
+		return self::isExtra( $key ) || ( 1 === preg_match( '~^(.+)-(?:orig|e?\d+)$~', $key, $m ) && self::isExtra( $m[1] ) );
 	}
 
 	/** Keeps memory flat on huge libraries; only where the object cache can flush its runtime part. */

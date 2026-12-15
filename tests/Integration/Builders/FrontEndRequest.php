@@ -49,7 +49,7 @@ trait FrontEndRequest {
 
 	/** The HTML a visitor receives for $url: WordPress's own template loader, as index.php runs it. */
 	private function request( string $url ): string {
-		self::fresh_process();
+		$this->fresh_process();
 		$this->go_to( $url );
 		$_SERVER['REQUEST_METHOD'] = 'GET';
 		add_filter( 'wp_using_themes', '__return_true' );
@@ -75,12 +75,18 @@ trait FrontEndRequest {
 	}
 
 	/** What a new PHP process starts without: printed styles and scripts, cached objects, Elementor's documents. */
-	private static function fresh_process(): void {
+	private function fresh_process(): void {
 		unset( $GLOBALS['wp_styles'], $GLOBALS['wp_scripts'] );
 		wp_cache_flush();
 		if ( did_action( 'elementor/loaded' ) ) {
-			$documents = new \ReflectionProperty( \Elementor\Plugin::$instance->documents, 'documents' );
-			$documents->setValue( \Elementor\Plugin::$instance->documents, array() );
+			// Elementor's private per-request state, as of Elementor 4.4.3: the document cache and the list of
+			// stylesheets already printed. If a later Elementor renames them, these tests cannot simulate a new
+			// request any more, so they skip instead of passing for the wrong reason.
+			$documents = \Elementor\Plugin::$instance->documents;
+			if ( ! property_exists( $documents, 'documents' ) || ! property_exists( \Elementor\Core\Files\CSS\Base::class, 'printed' ) ) {
+				$this->markTestSkipped( 'Elementor ' . ELEMENTOR_VERSION . ' keeps its per-request state elsewhere than 4.4.3 did; update FrontEndRequest::fresh_process().' );
+			}
+			( new \ReflectionProperty( $documents, 'documents' ) )->setValue( $documents, array() );
 			( new \ReflectionProperty( \Elementor\Core\Files\CSS\Base::class, 'printed' ) )->setValue( null, array() );
 		}
 	}
@@ -104,10 +110,7 @@ trait FrontEndRequest {
 	private function convert( int $id ): void {
 		$record = Plugin::make_converter()->convert( $id );
 		$this->assertSame( 'done', $record->state, 'Converted: ' . (string) $record->error );
-		$dir = dirname( (string) get_attached_file( $id ) );
-		foreach ( glob( $dir . '/*.{webp,avif}', GLOB_BRACE ) ?: array() as $file ) {
-			$this->made[] = $file;
-		}
+		array_push( $this->made, ...$record->ourFiles( dirname( (string) get_attached_file( $id ) ) ) );
 	}
 
 	/**

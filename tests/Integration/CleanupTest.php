@@ -19,6 +19,9 @@ final class CleanupTest extends WP_UnitTestCase {
 	/** @var list<int> */
 	private array $uploaded = [];
 
+	/** @var list<string> Files a test wrote next to its images (copies, foreign files), removed in tear_down. */
+	private array $made = [];
+
 	public function set_up(): void {
 		parent::set_up();
 		add_filter( 'pre_http_request', '__return_true' );
@@ -30,12 +33,18 @@ final class CleanupTest extends WP_UnitTestCase {
 	public function tear_down(): void {
 		remove_image_size( 'theme-450' );
 		foreach ( $this->uploaded as $id ) {
-			$dir = dirname( (string) get_attached_file( $id ) );
-			foreach ( glob( $dir . '/*.{webp,avif}', GLOB_BRACE ) ?: [] as $f ) {
-				unlink( $f );
+			$file = get_attached_file( $id );
+			if ( is_string( $file ) && '' !== $file ) {
+				array_push( $this->made, ...Record::load( $id )->ourFiles( dirname( $file ) ) );
 			}
 			wp_delete_attachment( $id, true );
 		}
+		foreach ( array_unique( $this->made ) as $f ) {
+			if ( is_file( $f ) ) {
+				unlink( $f );
+			}
+		}
+		$this->made = [];
 		foreach ( glob( $this->work . '/*' ) ?: [] as $f ) {
 			unlink( $f );
 		}
@@ -86,6 +95,7 @@ final class CleanupTest extends WP_UnitTestCase {
 		$r->sourceFile = basename( (string) $meta['file'] );
 		foreach ( array_unique( $names ) as $file ) {
 			file_put_contents( $dir . '/' . $file . '.webp', 'webp' );
+			$this->made[] = $dir . '/' . $file . '.webp';
 			$r->files[ $file ] = [
 				'webp' => [
 					'state'        => 'converted',
@@ -103,6 +113,7 @@ final class CleanupTest extends WP_UnitTestCase {
 		$dir  = $this->convert( $id );
 		$file = basename( (string) get_attached_file( $id ) );
 		file_put_contents( $dir . '/' . $file . '.avif', 'another plugin' ); // Not in our record.
+		$this->made[] = $dir . '/' . $file . '.avif';
 		$thumb = $dir . '/' . wp_get_attachment_metadata( $id )['sizes']['thumbnail']['file'];
 
 		$this->assertTrue( Cleanup::run( PHP_INT_MAX ) );
@@ -310,6 +321,7 @@ final class CleanupTest extends WP_UnitTestCase {
 		$dir = $this->convert( $id );
 		// Also a copy of the pre-scaling original, as the converter makes.
 		file_put_contents( $dir . '/' . $meta['original_image'] . '.webp', 'w' );
+		$this->made[] = $dir . '/' . $meta['original_image'] . '.webp';
 		$r                                    = Record::load( $id );
 		$r->files[ $meta['original_image'] ] = [ 'webp' => [ 'state' => 'converted', 'bytes' => 1, 'source_bytes' => 2 ] ];
 		$r->save();
@@ -428,6 +440,7 @@ final class CleanupTest extends WP_UnitTestCase {
 		$foreign = $thumb . '.webp';
 		file_put_contents( $foreign, 'made by another plugin' ); // Recorded as foreign by the conversion.
 		file_put_contents( $dir . '/' . $stem . '-notes.txt', 'not an image of ours' );
+		array_push( $this->made, $foreign, $dir . '/' . $stem . '-notes.txt' );
 
 		$this->assertSame( 'done', \Image2WebP\Plugin::make_converter()->convert( $id )->state );
 		$this->assertFileExists( $file . '.webp' );
@@ -435,12 +448,13 @@ final class CleanupTest extends WP_UnitTestCase {
 			$this->assertFileExists( $file . '.avif' );
 		}
 		$ours = Record::load( $id )->ourFiles( $dir );
+		array_push( $this->made, ...$ours );
 		$this->assertContains( $dir . '/' . wp_get_attachment_metadata( $id )['sizes']['i2w-450']['file'] . '.webp', $ours, 'Extra sizes have copies too.' );
 
 		global $wpdb;
 		$before = $wpdb->num_queries;
 		Cleanup::onDeleteAttachment( $id );
-		$this->assertSame( 0, $wpdb->num_queries - $before, 'Only meta WordPress already holds is read.' );
+		$this->assertSame( 1, $wpdb->num_queries - $before, 'Meta WordPress already holds, plus the shared-file check.' );
 		foreach ( $ours as $path ) {
 			$this->assertFileDoesNotExist( $path );
 		}
@@ -449,8 +463,6 @@ final class CleanupTest extends WP_UnitTestCase {
 		$this->assertNotFalse( wp_delete_attachment( $id, true ) );
 		$this->uploaded = [];
 		$this->assertSame( [ basename( $foreign ), $stem . '-notes.txt' ], self::filesOf( $dir, $stem ), 'Only files that are not ours are left.' );
-		unlink( $foreign );
-		unlink( $dir . '/' . $stem . '-notes.txt' );
 	}
 
 	public function test_deleting_an_image_without_a_record_deletes_nothing_extra(): void {
@@ -459,30 +471,26 @@ final class CleanupTest extends WP_UnitTestCase {
 		$file = (string) get_attached_file( $id );
 		delete_post_meta( $id, Record::META );
 		file_put_contents( $file . '.webp', 'another plugin' );
+		$this->made[] = $file . '.webp';
 
 		$this->assertNotFalse( wp_delete_attachment( $id, true ) );
 		$this->uploaded = [];
 		$this->assertSame( [ basename( $file ) . '.webp' ], self::filesOf( dirname( $file ), $stem ) );
-		unlink( $file . '.webp' );
 
 		Cleanup::onDeleteAttachment( 0 ); // Nonsense input never throws.
 		Cleanup::onDeleteAttachment( 999999 );
 	}
 
 	public function test_edited_image_keeps_old_copies_recorded_and_deleting_removes_all(): void {
-		require_once ABSPATH . 'wp-admin/includes/image-edit.php';
 		$stem = 'edit-' . bin2hex( random_bytes( 3 ) );
 		$id   = $this->upload( $stem );
 		$old  = (string) get_attached_file( $id );
 		$dir  = dirname( $old );
 		$this->assertSame( 'done', \Image2WebP\Plugin::make_converter()->convert( $id )->state );
 		$oldCopies = Record::load( $id )->ourFiles( $dir );
+		array_push( $this->made, ...$oldCopies );
 
-		// What the image editor's "Rotate" then "Save" sends.
-		$_REQUEST = [ 'action' => 'image-editor', 'context' => 'edit-attachment', 'postid' => $id, 'target' => 'all', 'do' => 'save', 'history' => '[{"r":90}]' ];
-		$saved    = wp_save_image( $id );
-		$_REQUEST = [];
-		$this->assertFalse( isset( $saved->error ), (string) ( $saved->error ?? '' ) );
+		self::rotateInEditor( $id );
 		$new = (string) get_attached_file( $id );
 		$this->assertMatchesRegularExpression( '~-e\d+\.jpg$~', $new );
 		$this->assertSame( 'pending', get_post_meta( $id, Record::STATE_META, true ), 'The edit queues the image again.' );
@@ -490,6 +498,7 @@ final class CleanupTest extends WP_UnitTestCase {
 		$this->assertSame( 'done', \Image2WebP\Plugin::make_converter()->convert( $id )->state );
 		$this->assertFileExists( $new . '.webp' );
 		$ours = Record::load( $id )->ourFiles( $dir );
+		array_push( $this->made, ...$ours );
 		foreach ( $oldCopies as $path ) {
 			$this->assertContains( $path, $ours, 'The copies of the replaced files stay in the record.' );
 			$this->assertFileExists( $path );
@@ -498,5 +507,93 @@ final class CleanupTest extends WP_UnitTestCase {
 		$this->assertNotFalse( wp_delete_attachment( $id, true ) );
 		$this->uploaded = [];
 		$this->assertSame( [], self::filesOf( $dir, $stem ), 'Old and new copies, originals and backups: all gone.' );
+	}
+
+	/** What the image editor's "Rotate" then "Save" sends, for every size. */
+	private static function rotateInEditor( int $id ): void {
+		require_once ABSPATH . 'wp-admin/includes/image-edit.php';
+		$_REQUEST = [ 'action' => 'image-editor', 'context' => 'edit-attachment', 'postid' => $id, 'target' => 'all', 'do' => 'save', 'history' => '[{"r":90}]' ];
+		try {
+			$saved = wp_save_image( $id );
+		} finally {
+			$_REQUEST = [];
+		}
+		self::assertFalse( isset( $saved->error ), (string) ( $saved->error ?? '' ) );
+	}
+
+	public function test_cleanup_after_restore_original_deletes_extra_sizes_and_their_backups(): void {
+		require_once ABSPATH . 'wp-admin/includes/image-edit.php';
+		$stem = 'rest-' . bin2hex( random_bytes( 3 ) );
+		$id   = $this->upload( $stem );
+		$dir  = dirname( (string) get_attached_file( $id ) );
+		$this->assertSame( 'done', \Image2WebP\Plugin::make_converter()->convert( $id )->state );
+		array_push( $this->made, ...Record::load( $id )->ourFiles( $dir ) );
+		self::rotateInEditor( $id );
+		$this->assertSame( 'done', \Image2WebP\Plugin::make_converter()->convert( $id )->state );
+		array_push( $this->made, ...Record::load( $id )->ourFiles( $dir ) );
+		$restored = wp_restore_image( $id ); // "Restore original image".
+		$this->assertFalse( isset( $restored->error ), (string) ( $restored->error ?? '' ) );
+		$this->assertSame( 'done', \Image2WebP\Plugin::make_converter()->convert( $id )->state );
+		array_push( $this->made, ...Record::load( $id )->ourFiles( $dir ) );
+
+		$meta    = wp_get_attachment_metadata( $id );
+		$extra   = [];
+		$theirs  = [ $dir . '/' . basename( (string) $meta['file'] ) ];
+		foreach ( $meta['sizes'] as $name => $size ) {
+			if ( isset( ExtraSizes::SIZES[ $name ] ) ) {
+				$extra[] = $dir . '/' . $size['file'];
+			} else {
+				$theirs[] = $dir . '/' . $size['file'];
+			}
+		}
+		$backups = (array) get_post_meta( $id, '_wp_attachment_backup_sizes', true );
+		$this->assertNotEmpty( array_filter( array_keys( $backups ), static fn( $k ) => str_starts_with( (string) $k, 'i2w-' ) ), 'The editor kept backups of our sizes.' );
+		foreach ( $backups as $key => $backup ) {
+			if ( ! str_starts_with( (string) $key, 'i2w-' ) ) {
+				$theirs[] = $dir . '/' . $backup['file'];
+			}
+		}
+		$this->assertNotEmpty( $extra );
+
+		$this->assertTrue( Cleanup::run( PHP_INT_MAX ) );
+
+		foreach ( $extra as $file ) {
+			$this->assertFileDoesNotExist( $file );
+		}
+		foreach ( array_unique( $theirs ) as $file ) {
+			$this->assertFileExists( $file, 'WordPress\'s own files and backups stay.' );
+		}
+		$left = (array) get_post_meta( $id, '_wp_attachment_backup_sizes', true );
+		$this->assertSame( [], array_values( array_filter( array_keys( $left ), static fn( $k ) => str_starts_with( (string) $k, 'i2w-' ) ) ), 'No backup entry points at a deleted file.' );
+		$this->assertNotEmpty( $left, 'Core\'s own backup entries stay.' );
+		$this->assertSame( [], glob( $dir . '/' . $stem . '*.{webp,avif}', GLOB_BRACE ) );
+	}
+
+	public function test_deleting_one_of_two_attachments_sharing_a_file_keeps_the_copies(): void {
+		$stem = 'share-' . bin2hex( random_bytes( 3 ) );
+		$id   = $this->upload( $stem );
+		$file = (string) get_attached_file( $id );
+		$this->assertSame( 'done', \Image2WebP\Plugin::make_converter()->convert( $id )->state );
+		$ours = Record::load( $id )->ourFiles( dirname( $file ) );
+		array_push( $this->made, ...$ours );
+
+		// A media translation (WPML, Polylang): a second attachment for the same file, with its own record.
+		$twin = self::factory()->attachment->create( [ 'post_mime_type' => 'image/jpeg', 'post_status' => 'inherit' ] );
+		update_post_meta( $twin, '_wp_attached_file', get_post_meta( $id, '_wp_attached_file', true ) );
+		update_post_meta( $twin, '_wp_attachment_metadata', wp_get_attachment_metadata( $id ) );
+		update_post_meta( $twin, Record::META, get_post_meta( $id, Record::META, true ) );
+
+		Cleanup::onDeleteAttachment( $twin );
+		foreach ( $ours as $path ) {
+			$this->assertFileExists( $path, 'The other attachment still shows this copy.' );
+		}
+
+		Cleanup::onDeleteAttachment( $id );
+		$this->assertFileExists( $ours[0], 'Still shared with the twin.' );
+		delete_post_meta( $twin, '_wp_attached_file' );
+		Cleanup::onDeleteAttachment( $id );
+		foreach ( $ours as $path ) {
+			$this->assertFileDoesNotExist( $path, 'The last one deleted takes the copies with it.' );
+		}
 	}
 }

@@ -90,7 +90,7 @@ Social-sharing images (`og:image`, `twitter:image`) and site icons are always le
 ## Working with other plugins
 
 - **Other image optimisers** (EWWW Image Optimizer, WebP Express, ShortPixel, LiteSpeed Cache image optimisation, Image Optimizer by Elementor, Imagify, Smush, Converter for Media, Modern Image Formats): if one of these is active, the plugin shows a notice suggesting you turn off *its* WebP feature, so the work isn't done twice. You don't need to remove the other plugin. Image2WebP never overwrites or deletes a file it didn't make. If another plugin already made a WebP copy, it's left alone and used.
-- **Page caches:** when new images finish converting, Image2WebP clears the page cache, at most about once every 10 minutes, so visitors get the new copies. It knows WP Rocket, W3 Total Cache, WP Super Cache, SiteGround Optimizer, LiteSpeed Cache, Nginx Helper, Breeze, WP Fastest Cache, Hummingbird, Cache Enabler, WP Engine and Kinsta.
+- **Page caches:** when new images finish converting, Image2WebP clears the page cache, at most about once every 10 minutes, so visitors get the new copies. Turning AVIF on or off clears it straight away, because the page markup changes. It knows WP Rocket, W3 Total Cache, WP Super Cache, SiteGround Optimizer, LiteSpeed Cache, Nginx Helper, Breeze, WP Fastest Cache, Hummingbird, Cache Enabler, WP Engine and Kinsta.
 - **Multisite:** each site converts its own images and has its own settings page. On a small network, activating the plugin for the whole network starts every site after a short delay. On a large network (WordPress counts more than 10,000 sites as large), sites don't start all at once. Each site starts with its first new upload, or when an admin clicks **Start** on that site's Image2WebP page.
 
 Not supported yet: images that aren't in the Media Library (theme files, images from other websites), media moved to cloud storage (such as WP Offload Media), animated GIFs and SVGs. Background images set in CSS get WebP but aren't resized.
@@ -98,7 +98,8 @@ Not supported yet: images that aren't in the Media Library (theme files, images 
 ## Deactivating and uninstalling
 
 - **Deactivate:** pages go back to the original images straight away and the background job stops. The converted copies stay on disk, so turning the plugin back on is instant. Page caches are cleared so no cached page points at the copies.
-- **Delete (uninstall):** removes the WebP and AVIF copies the plugin made, its three extra sizes, the `uploads/image2webp/` folder, and all its settings, records and scheduled runs. **Your original images and the sizes WordPress made are never deleted.**
+- **Deleting an image** in the Media Library also deletes its WebP and AVIF copies. If you edit an image in WordPress (crop, rotate or scale), the copies of the files it replaced stay on disk, unused, until the image is deleted or the plugin's data is removed (uninstall or `wp image2webp cleanup`).
+- **Delete (uninstall):** removes the WebP and AVIF copies the plugin made, its three extra sizes (and their image-editor backups), the `uploads/image2webp/` folder, and all its settings, records and scheduled runs. **Your original images and the sizes WordPress made are never deleted.**
 
 ## For developers
 
@@ -119,7 +120,7 @@ Useful on large libraries or when WP-Cron doesn't run often.
 
 ### Filters
 
-- **`i2w_skip_url`** `( bool $skip, string $url ): bool`: return `true` to leave an uploads image URL unchanged on the page. It runs inside an output-buffer handler, so your callback must not `echo` anything or call `ob_start()`.
+- **`i2w_skip_url`** `( bool $skip, string $url ): bool`: return `true` to leave an uploads image URL unchanged on the page. It runs inside an output-buffer handler, so your callback must not `echo` anything or call `ob_start()`. It is called once per distinct URL per page and the answer is reused, so return the same answer for the same URL.
 
   ```php
   add_filter( 'i2w_skip_url', fn( $skip, $url ) => $skip || str_contains( $url, '/do-not-convert/' ), 10, 2 );

@@ -239,7 +239,12 @@ final class SettingsPage {
 		}
 		$avif_raw   = isset( $_POST['avif'] ) ? sanitize_text_field( wp_unslash( $_POST['avif'] ) ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Arrays are rejected by is_string() below.
 		$wants_avif = is_string( $avif_raw ) && '' !== $avif_raw && '0' !== $avif_raw;
+		$was_avif = $settings->avif();
 		$settings->setAvif( $wants_avif && Capabilities::cached()->supports( Format::Avif ) );
+		if ( $settings->avif() !== $was_avif ) {
+			// The page markup changes (<picture> wrappers come or go): cached pages must not keep the old one.
+			\Image2WebP\Delivery\CachePurger::purgeAll();
+		}
 		self::back( 'saved' );
 	}
 
