@@ -80,4 +80,57 @@ final class QueueTest extends WP_UnitTestCase {
 		$this->assertSame( 'pending', $after->state );
 		$this->assertTrue( $after->force );
 	}
+
+	public function test_new_image_upload_waits_until_core_finishes_sizes(): void {
+		$id = self::factory()->attachment->create( [ 'post_mime_type' => 'image/jpeg' ] );
+		update_post_meta( $id, '_wp_attachment_metadata', [ 'width' => 10, 'height' => 10, 'file' => 'x.jpg', 'sizes' => [] ] );
+
+		$this->assertSame( Queue::UPLOADING, get_post_meta( $id, Record::STATE_META, true ) );
+		$this->assertNotContains( $id, ( new Queue() )->next( 10 ) );
+		$this->assertSame( 0, ( new Queue() )->remaining() );
+	}
+
+	public function test_non_images_are_not_marked_uploading(): void {
+		$id = self::factory()->attachment->create( [ 'post_mime_type' => 'application/pdf' ] );
+		$this->assertSame( '', get_post_meta( $id, Record::STATE_META, true ) );
+	}
+
+	public function test_stuck_upload_is_picked_up_after_an_hour(): void {
+		global $wpdb;
+		$id = self::factory()->attachment->create( [ 'post_mime_type' => 'image/jpeg' ] );
+		update_post_meta( $id, '_wp_attachment_metadata', [ 'width' => 10, 'height' => 10, 'file' => 'x.jpg', 'sizes' => [] ] );
+		$wpdb->update( $wpdb->posts, [ 'post_modified_gmt' => gmdate( 'Y-m-d H:i:s', time() - 7200 ) ], [ 'ID' => $id ] );
+
+		$this->assertContains( $id, ( new Queue() )->next( 10 ) );
+		$this->assertSame( 1, ( new Queue() )->remaining() );
+	}
+
+	public function test_library_images_from_before_the_plugin_still_match(): void {
+		$id = $this->attachment(); // No state meta at all.
+		$this->assertSame( '', get_post_meta( $id, Record::STATE_META, true ) );
+		$this->assertContains( $id, ( new Queue() )->next( 10 ) );
+	}
+
+	public function test_total_leaves_out_fresh_uploads(): void {
+		$base = ( new Queue() )->total();
+		$this->attachment();
+		$fresh = self::factory()->attachment->create( [ 'post_mime_type' => 'image/png' ] );
+		$this->assertSame( Queue::UPLOADING, get_post_meta( $fresh, Record::STATE_META, true ) );
+		$this->assertSame( $base + 1, ( new Queue() )->total() );
+	}
+
+	public function test_requeue_all_force_works_in_chunks(): void {
+		$ids = [];
+		for ( $i = 0; $i < 3; $i++ ) {
+			$ids[] = $a = $this->attachment();
+			$r        = new Record( $a );
+			$r->state = 'done';
+			$r->save();
+		}
+		$this->assertSame( 3, ( new Queue() )->requeueAll( true ) );
+		foreach ( $ids as $id ) {
+			$this->assertTrue( Record::load( $id )->force );
+			$this->assertSame( 'pending', get_post_meta( $id, Record::STATE_META, true ) );
+		}
+	}
 }

@@ -24,4 +24,12 @@ final class LoadMonitorTest extends TestCase {
 		$this->assertFalse( ( new LoadMonitor( fn() => false, 4 ) )->isBusy() );
 		$this->assertFalse( ( new LoadMonitor( fn() => [], 4 ) )->isBusy() );
 	}
+
+	public function test_unknown_core_count_is_not_busy(): void {
+		$this->assertFalse( ( new LoadMonitor( fn() => [ 99.0, 0, 0 ], null, fn() => null ) )->isBusy() );
+	}
+
+	public function test_detected_core_count_is_used(): void {
+		$this->assertTrue( ( new LoadMonitor( fn() => [ 99.0, 0, 0 ], null, fn() => 2 ) )->isBusy() );
+	}
 }

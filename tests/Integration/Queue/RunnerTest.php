@@ -37,6 +37,8 @@ final class RunnerTest extends WP_UnitTestCase {
 	}
 
 	public function tear_down(): void {
+		remove_all_filters( 'get_attached_file' );
+		remove_all_filters( 'query' );
 		foreach ( $this->uploaded as $id ) {
 			$dir  = dirname( (string) get_attached_file( $id ) );
 			foreach ( glob( $dir . '/*.{webp,avif}', GLOB_BRACE ) ?: [] as $f ) {
@@ -188,25 +190,132 @@ final class RunnerTest extends WP_UnitTestCase {
 		$a->release();
 	}
 
-	public function test_a_throwing_image_does_not_stop_the_batch(): void {
-		$this->upload();
-		$this->upload();
-		// Converter reads get_attached_file() outside its own try/catch; make the first call blow up.
-		$calls = 0;
+	public function test_a_throwing_image_does_not_stop_the_batch_and_ends_up_failed(): void {
+		$good = $this->upload();
+		$bad  = $this->upload();
+		// Converter reads get_attached_file() outside its own try/catch; make it blow up for one image.
 		add_filter(
 			'get_attached_file',
-			static function ( $file ) use ( &$calls ) {
-				if ( 1 === ++$calls ) {
+			static function ( $file, $id ) use ( $bad ) {
+				if ( (int) $id === $bad ) {
 					throw new \RuntimeException( 'boom' );
 				}
 				return $file;
-			}
+			},
+			10,
+			2
 		);
 
 		$out = $this->runner()->run();
 
 		$this->assertSame( 1, $out['converted'], 'The other image was still converted.' );
+		$this->assertSame( 'done', Record::load( $good )->state );
+		$this->assertSame( 1, Record::load( $bad )->attempts );
+		$this->assertSame( 'pending', Record::load( $bad )->state );
+		$this->assertSame( 'boom', Record::load( $bad )->error );
 		$this->assertFalse( get_option( Lock::OPTION ) );
+
+		$this->runner()->run();
+		$out = $this->runner()->run();
+
+		$this->assertSame( 'failed', Record::load( $bad )->state );
+		$this->assertSame( 3, Record::load( $bad )->attempts );
+		$this->assertSame( 0, $out['remaining'], 'The queue drains instead of rescheduling forever.' );
+		$this->assertFalse( wp_next_scheduled( Runner::HOOK ) );
+	}
+
+	public function test_gentle_mode_still_does_one_image_when_one_throws(): void {
+		$this->upload();
+		$bad = $this->upload();
+		( new Settings() )->setMode( 'gentle' );
+		add_filter(
+			'get_attached_file',
+			static function ( $file, $id ) use ( $bad ) {
+				if ( (int) $id === $bad ) {
+					throw new \RuntimeException( 'boom' );
+				}
+				return $file;
+			},
+			10,
+			2
+		);
+
+		$out = $this->runner()->run();
+
+		$this->assertSame( 0, $out['converted'], 'Only the crashing image was tried this run.' );
+		$this->assertSame( 2, $out['remaining'], 'The untouched image is still waiting.' );
+	}
+
+	public function test_lock_acquire_has_one_winner_even_when_a_rival_inserts_first(): void {
+		global $wpdb;
+		$rival = static function ( $query ) use ( $wpdb, &$rival ) {
+			if ( is_string( $query ) && str_contains( $query, 'INSERT IGNORE' ) && str_contains( $query, Lock::OPTION ) ) {
+				remove_filter( 'query', $rival );
+				$wpdb->query( $wpdb->prepare( "INSERT INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'off')", Lock::OPTION, time() . ':rival' ) );
+			}
+			return $query;
+		};
+		add_filter( 'query', $rival );
+
+		$this->assertFalse( ( new Lock() )->acquire(), 'The rival row got in first, so we must lose.' );
+		$this->assertSame( time() . ':rival', $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", Lock::OPTION ) ) );
+	}
+
+	public function test_lock_refresh_fails_once_taken_over(): void {
+		global $wpdb;
+		$a = new Lock();
+		$this->assertTrue( $a->acquire() );
+		// Pretend the run has been going for ten minutes.
+		$wpdb->update( $wpdb->options, [ 'option_value' => ( time() - 600 ) . ':aaaa' ], [ 'option_name' => Lock::OPTION ] );
+		// Our value no longer matches, so we lost the lock.
+		$this->assertFalse( $a->refresh() );
+	}
+
+	public function test_lock_refresh_moves_the_timestamp_forward_and_blocks_takeover(): void {
+		global $wpdb;
+		$a = new Lock();
+		$this->assertTrue( $a->acquire() );
+		$wpdb->update( $wpdb->options, [ 'option_value' => ( time() - 290 ) . ':x' ], [ 'option_name' => Lock::OPTION ] );
+		// Rewind our own value so it is nearly stale, then refresh through the real path.
+		$ref = new \ReflectionProperty( $a, 'held' );
+		$ref->setValue( $a, ( time() - 290 ) . ':x' );
+
+		$this->assertTrue( $a->refresh() );
+		$fresh = (string) $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", Lock::OPTION ) );
+		$this->assertEqualsWithDelta( time(), (int) $fresh, 2 );
+		$this->assertFalse( ( new Lock() )->acquire() );
+
+		$a->release();
+		$this->assertFalse( get_option( Lock::OPTION ), 'Release matches the refreshed value.' );
+	}
+
+	public function test_thumbnail_only_edit_requeues(): void {
+		$id = $this->upload();
+		$this->runner()->run();
+		$this->assertSame( 'done', Record::load( $id )->state );
+
+		$meta                   = wp_get_attachment_metadata( $id );
+		$meta['sizes']['thumbnail']['file'] = 'img-e1234-150x150.jpg';
+		wp_update_attachment_metadata( $id, $meta );
+
+		$this->assertSame( 'pending', Record::load( $id )->state );
+	}
+
+	public function test_edit_resets_attempts_of_a_failed_image(): void {
+		$id = $this->upload();
+		$this->runner()->run();
+		$r           = Record::load( $id );
+		$r->state    = 'failed';
+		$r->attempts = 3;
+		$r->save();
+
+		$meta         = wp_get_attachment_metadata( $id );
+		$meta['file'] = dirname( $meta['file'] ) . '/img-edited-e99.jpg';
+		wp_update_attachment_metadata( $id, $meta );
+
+		$after = Record::load( $id );
+		$this->assertSame( 'pending', $after->state );
+		$this->assertSame( 0, $after->attempts );
 	}
 
 	public function test_budget_seconds_reads_ini_safely(): void {

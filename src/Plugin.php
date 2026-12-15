@@ -48,7 +48,7 @@ final class Plugin {
 			static function ( $metadata, $id ) {
 				// Priority 20: core has already made every sub-size, so the metadata is complete.
 				$id = (int) $id;
-				if ( $id > 0 ) {
+				if ( $id > 0 && in_array( (string) get_post_mime_type( $id ), [ 'image/jpeg', 'image/png' ], true ) ) {
 					( new Queue\Queue() )->markPending( $id );
 					Queue\Runner::schedule( 0 );
 				}
@@ -58,6 +58,14 @@ final class Plugin {
 			2
 		);
 
+		// New image uploads wait (state "uploading") until core has made all their sizes.
+		add_action(
+			'add_attachment',
+			static function ( $id ): void {
+				( new Queue\Queue() )->markUploading( (int) $id );
+			}
+		);
+
 		add_filter(
 			'wp_update_attachment_metadata',
 			static function ( $data, $id ) {
@@ -65,9 +73,20 @@ final class Plugin {
 					return $data;
 				}
 				$id     = (int) $id;
-				$source = Conversion\Record::load( $id )->sourceFile;
-				$file   = basename( (string) ( $data['file'] ?? '' ) );
-				if ( null !== $source && '' !== $file && $file !== $source ) {
+				$record = Conversion\Record::load( $id );
+				$source = $record->sourceFile;
+				if ( null === $source ) {
+					return $data;
+				}
+				$file    = basename( (string) ( $data['file'] ?? '' ) );
+				$changed = '' !== $file && $file !== $source;
+				foreach ( (array) ( $data['sizes'] ?? [] ) as $size ) {
+					$name = (string) ( is_array( $size ) ? ( $size['file'] ?? '' ) : '' );
+					if ( '' !== $name && ! isset( $record->files[ $name ] ) ) {
+						$changed = true; // A size file we have never seen, e.g. from a thumbnail-only edit.
+					}
+				}
+				if ( $changed ) {
 					( new Queue\Queue() )->markPending( $id );
 					Queue\Runner::schedule( 0 );
 				}

@@ -78,9 +78,12 @@ class Runner {
 						if ( 'done' === $this->converter->convert( $id )->state ) {
 							++$converted;
 						}
-					} catch ( \Throwable ) {
-						// The Converter records failures itself; one image must never stop the batch.
-						continue;
+					} catch ( \Throwable $e ) {
+						// The Converter records failures itself, but an exception before it counted an attempt must still count.
+						$this->recordCrash( $id, $e );
+					}
+					if ( ! $lock->refresh() ) {
+						break 2; // Another runner took over: stop touching the queue.
 					}
 					if ( $tried >= $limit || microtime( true ) - $start >= $this->budgetSeconds() ) {
 						break 2;
@@ -107,7 +110,9 @@ class Runner {
 		if ( false === wp_next_scheduled( self::HOOK ) ) {
 			wp_schedule_single_event( time() + max( 0, $delay ), self::HOOK );
 		}
-		if ( 0 === $delay ) {
+		$cron_off = defined( 'DISABLE_WP_CRON' ) && DISABLE_WP_CRON;
+		$alt_cron = defined( 'ALTERNATE_WP_CRON' ) && ALTERNATE_WP_CRON;
+		if ( 0 === $delay && ! $cron_off && ! $alt_cron ) {
 			spawn_cron();
 		}
 	}
@@ -119,6 +124,19 @@ class Runner {
 			return 20;
 		}
 		return min( 20, max( 1, intdiv( $max, 2 ) ) );
+	}
+
+	/** Counts a thrown exception as an attempt, so a poisoned image ends up failed instead of retried forever. */
+	private function recordCrash( int $id, \Throwable $e ): void {
+		try {
+			$r = Record::load( $id );
+			++$r->attempts;
+			$r->error = $e->getMessage();
+			$r->state = $r->attempts >= Record::MAX_ATTEMPTS ? 'failed' : 'pending';
+			$r->save();
+		} catch ( \Throwable ) {
+			return;
+		}
 	}
 
 	private function reschedule( bool $more, int $delay ): void {

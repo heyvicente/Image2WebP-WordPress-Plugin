@@ -230,14 +230,15 @@ final class Converter {
 	private function convertFile( Record $r, string $source, string $dest, string $filename, Format $format, int $q, bool $flat, int $sourceBytes ): void {
 		$wasOurs   = $r->hasOutput( $filename, $format );
 		$candidate = [];
+		$unique    = bin2hex( random_bytes( 4 ) ); // Two processes never share a temp file.
 		try {
-			$lossy       = $dest . '.i2w-lossy';
+			$lossy       = $dest . '.i2w-lossy-' . $unique;
 			$candidate[] = $lossy;
 			$best        = $lossy;
 			$bytes       = $this->encoder->encode( $source, $lossy, $format, $q );
 
 			if ( $flat ) {
-				$lossless    = $dest . '.i2w-lossless';
+				$lossless    = $dest . '.i2w-lossless-' . $unique;
 				$candidate[] = $lossless;
 				try {
 					$llBytes = $this->encoder->encode( $source, $lossless, $format, $q, true );

@@ -19,7 +19,8 @@ final class LoadMonitor {
 	 */
 	public function __construct(
 		private readonly ?\Closure $loadavg = null,
-		private readonly ?int $cores = null
+		private readonly ?int $cores = null,
+		private readonly ?\Closure $coreDetector = null
 	) {}
 
 	/** Busy when the 1-minute load is above 75% of the cores. Never busy when load is unknown. */
@@ -30,21 +31,26 @@ final class LoadMonitor {
 		if ( ! is_array( $load ) || ! isset( $load[0] ) || ! is_numeric( $load[0] ) ) {
 			return false;
 		}
-		$cores = $this->cores ?? self::detectCores();
-		if ( $cores < 1 ) {
+		$cores = $this->cores ?? ( null !== $this->coreDetector ? ( $this->coreDetector )() : self::detectCores() );
+		if ( null === $cores || $cores < 1 ) {
+			// Unknown core count: never claim busy, or gentle mode would stall forever.
 			return false;
 		}
 		return (float) $load[0] > $cores * self::THRESHOLD;
 	}
 
-	private static function detectCores(): int {
-		$info = is_readable( '/proc/cpuinfo' ) ? file_get_contents( '/proc/cpuinfo' ) : false;
+	private static function detectCores(): ?int {
+		if ( '' !== (string) ini_get( 'open_basedir' ) ) {
+			return null; // /proc is probably off limits, and probing it would raise a warning.
+		}
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+		$info = is_readable( '/proc/cpuinfo' ) ? @file_get_contents( '/proc/cpuinfo' ) : false;
 		if ( is_string( $info ) ) {
 			$count = preg_match_all( '/^processor\s*:/m', $info );
 			if ( is_int( $count ) && $count > 0 ) {
 				return $count;
 			}
 		}
-		return 1;
+		return null;
 	}
 }
