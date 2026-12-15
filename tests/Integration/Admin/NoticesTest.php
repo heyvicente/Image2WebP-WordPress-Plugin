@@ -53,13 +53,14 @@ final class NoticesTest extends WP_UnitTestCase {
 		$this->assertSame( '', $this->conflict() );
 	}
 
-	public function test_only_on_plugin_page_media_library_and_dashboard(): void {
+	public function test_only_on_plugins_plugin_page_media_library_and_dashboard(): void {
 		update_option( 'active_plugins', [ 'imagify/imagify.php' ] );
 		$this->assertNotSame( '', $this->conflict( 'upload' ) );
 		$this->assertNotSame( '', $this->conflict( 'dashboard' ) );
 		$this->assertNotSame( '', $this->conflict( 'media_page_image2webp' ) );
+		$this->assertNotSame( '', $this->conflict( 'plugins' ) );
 		$this->assertSame( '', $this->conflict( 'edit-post' ) );
-		$this->assertSame( '', $this->conflict( 'plugins' ) );
+		$this->assertSame( '', $this->conflict( 'options-general' ) );
 	}
 
 	public function test_admins_only(): void {
@@ -100,9 +101,27 @@ final class NoticesTest extends WP_UnitTestCase {
 	}
 
 	public function test_dismiss_refuses_bad_nonce(): void {
+		update_option( 'active_plugins', [ 'imagify/imagify.php' ] );
 		$_POST = $_REQUEST = [ '_wpnonce' => 'bad' ];
-		$this->expectException( \WPDieException::class );
-		Notices::dismiss();
+		try {
+			Notices::dismiss();
+			$this->fail( 'Bad nonce must be refused.' );
+		} catch ( \WPDieException ) {
+			$this->assertSame( [], array_filter( (array) get_user_meta( $this->admin, Notices::DISMISSED_META, true ) ) );
+		}
+	}
+
+	public function test_dismiss_refuses_users_without_capability(): void {
+		update_option( 'active_plugins', [ 'imagify/imagify.php' ] );
+		$editor = self::factory()->user->create( [ 'role' => 'editor' ] );
+		wp_set_current_user( $editor ); // Switch first, then mint the nonce as the editor.
+		$_POST = $_REQUEST = [ '_wpnonce' => wp_create_nonce( 'i2w_dismiss_conflicts' ) ];
+		try {
+			Notices::dismiss();
+			$this->fail( 'An editor must be refused.' );
+		} catch ( \WPDieException ) {
+			$this->assertSame( '', get_user_meta( $editor, Notices::DISMISSED_META, true ) );
+		}
 	}
 
 	public function test_network_activated_plugins_count(): void {

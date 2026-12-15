@@ -191,30 +191,121 @@ final class SettingsPageTest extends WP_UnitTestCase {
 
 	// ---------- save ----------
 
-	public function test_save_requires_capability_and_nonce(): void {
-		$this->post( 'i2w_save', [ 'mode' => 'gentle' ] );
-		wp_set_current_user( self::factory()->user->create( [ 'role' => 'editor' ] ) );
-		try {
-			SettingsPage::save();
-			$this->fail( 'Editor must be refused.' );
-		} catch ( \WPDieException ) {
-			$this->assertSame( 'normal', ( new Settings() )->mode() );
-		}
+	/** Every admin-post action with a plain nonce: name => handler method. */
+	private const SIMPLE = [
+		'i2w_save'       => 'save',
+		'i2w_start'      => 'start',
+		'i2w_pause'      => 'pause',
+		'i2w_reoptimize' => 'reoptimize',
+		'i2w_redetect'   => 'redetect',
+	];
 
-		wp_set_current_user( self::factory()->user->create( [ 'role' => 'administrator' ] ) );
-		$this->post( 'i2w_save', [ 'mode' => 'gentle', '_wpnonce' => 'bad' ] );
-		try {
-			SettingsPage::save();
-			$this->fail( 'Bad nonce must be refused.' );
-		} catch ( \WPDieException ) {
-			$this->assertSame( 'normal', ( new Settings() )->mode() );
+	/** Switches user FIRST, then mints the nonce as that user, so only the capability check can refuse. */
+	public function test_every_action_refuses_users_without_capability(): void {
+		foreach ( self::SIMPLE as $nonce => $method ) {
+			wp_set_current_user( self::factory()->user->create( [ 'role' => 'editor' ] ) );
+			$this->post( $nonce, [ 'mode' => 'gentle' ] ); // Valid nonce for this very user.
+			$this->assertNotFalse( wp_verify_nonce( $_POST['_wpnonce'], $nonce ), 'The nonce is valid for the editor.' );
+			try {
+				SettingsPage::$method();
+				$this->fail( "$method must refuse an editor." );
+			} catch ( \WPDieException ) {
+				$this->assertSame( 'normal', ( new Settings() )->mode() );
+				$this->assertFalse( ( new Settings() )->paused() );
+			}
 		}
+	}
 
+	public function test_every_action_refuses_a_bad_nonce(): void {
+		$this->caps( false );
+		foreach ( self::SIMPLE as $nonce => $method ) {
+			wp_set_current_user( self::factory()->user->create( [ 'role' => 'administrator' ] ) );
+			$this->post( $nonce, [ 'mode' => 'gentle', '_wpnonce' => 'bad' ] );
+			try {
+				SettingsPage::$method();
+				$this->fail( "$method must refuse a bad nonce." );
+			} catch ( \WPDieException ) {
+				$this->assertSame( 'normal', ( new Settings() )->mode() );
+				$this->assertFalse( ( new Settings() )->paused() );
+				$this->assertFalse( wp_next_scheduled( Runner::HOOK ) );
+			}
+		}
+	}
+
+	public function test_save_works_for_admin_with_nonce(): void {
 		$this->post( 'i2w_save', [ 'mode' => 'gentle' ] );
 		$url = $this->redirected( [ SettingsPage::class, 'save' ] );
 		$this->assertSame( 'gentle', ( new Settings() )->mode() );
 		$this->assertStringContainsString( 'page=image2webp', $url );
 		$this->assertStringContainsString( 'i2w_notice=saved', $url );
+	}
+
+	public function test_array_input_causes_no_warnings(): void {
+		$this->caps( true );
+		$this->post( 'i2w_save', [ 'mode' => [ 'x' ], 'avif' => [ '1' ] ] );
+		$this->redirected( [ SettingsPage::class, 'save' ] );
+		$this->assertSame( 'normal', ( new Settings() )->mode() );
+
+		$id       = $this->realUpload();
+		$_GET     = [ 'id' => [ (string) $id ], '_wpnonce' => wp_create_nonce( 'i2w_convert_one_0' ) ];
+		$_REQUEST = $_GET;
+		$url      = $this->redirected( [ SettingsPage::class, 'convert_one' ] );
+		$this->assertStringContainsString( 'i2w_notice=not_image', $url );
+
+		set_current_screen( 'media_page_image2webp' );
+		$_GET['i2w_notice'] = [ 'queued' ];
+		ob_start();
+		\Image2WebP\Admin\Notices::flash();
+		$this->assertSame( '', ob_get_clean() );
+	}
+
+	// ---------- no WebP encoder ----------
+
+	private function noWebp(): void {
+		delete_option( Capabilities::OPTION );
+		Capabilities::cached( static fn() => new Capabilities( null, [] ) );
+	}
+
+	public function test_start_and_reoptimize_refuse_without_webp(): void {
+		$this->noWebp();
+		( new Settings() )->setPaused( true );
+		$id = $this->image( 'done' );
+		$this->post( 'i2w_start' );
+		$url = $this->redirected( [ SettingsPage::class, 'start' ] );
+		$this->assertStringContainsString( 'i2w_notice=no_webp', $url );
+		$this->assertStringNotContainsString( 'started', $url );
+		$this->assertTrue( ( new Settings() )->paused(), 'Not unpaused.' );
+		$this->assertFalse( wp_next_scheduled( Runner::HOOK ) );
+
+		$this->post( 'i2w_reoptimize' );
+		$url = $this->redirected( [ SettingsPage::class, 'reoptimize' ] );
+		$this->assertStringContainsString( 'i2w_notice=no_webp', $url );
+		$this->assertSame( 'done', Record::load( $id )->state );
+	}
+
+	public function test_convert_now_refuses_without_webp(): void {
+		$this->noWebp();
+		$id = $this->realUpload();
+		$this->assertStringContainsString( 'i2w_notice=no_webp', $this->convertOne( $id ) );
+		$this->assertFalse( get_option( Lock::OPTION ) );
+	}
+
+	public function test_start_button_disabled_and_explained_without_webp(): void {
+		$this->noWebp();
+		$this->image( 'pending' );
+		$html = $this->render();
+		$this->assertMatchesRegularExpression( '/<input[^>]*value="Start"[^>]*disabled/', $html );
+		$this->assertStringContainsString( "can&#039;t make WebP images yet", $html );
+	}
+
+	public function test_speed_and_avif_are_fieldsets_with_described_controls(): void {
+		$this->caps( false );
+		$html = $this->render();
+		$this->assertSame( 2, substr_count( $html, '<fieldset>' ) );
+		$this->assertStringContainsString( '<legend><strong>Speed', $html );
+		$this->assertStringContainsString( 'aria-describedby="i2w-mode-gentle-desc"', $html );
+		$this->assertStringContainsString( 'id="i2w-mode-gentle-desc"', $html );
+		$this->assertStringContainsString( 'id="i2w-avif-note"', $html );
 	}
 
 	public function test_mode_sanitised(): void {
@@ -249,13 +340,6 @@ final class SettingsPageTest extends WP_UnitTestCase {
 		$this->assertNotFalse( wp_next_scheduled( Runner::HOOK ) );
 	}
 
-	public function test_start_refuses_bad_nonce(): void {
-		( new Settings() )->setPaused( true );
-		$this->post( 'i2w_start', [ '_wpnonce' => 'nope' ] );
-		$this->expectException( \WPDieException::class );
-		SettingsPage::start();
-	}
-
 	public function test_pause_sets_paused(): void {
 		$this->post( 'i2w_pause' );
 		$this->redirected( [ SettingsPage::class, 'pause' ] );
@@ -282,13 +366,6 @@ final class SettingsPageTest extends WP_UnitTestCase {
 		$url = $this->redirected( [ SettingsPage::class, 'redetect' ] );
 		$this->assertFalse( get_option( Capabilities::OPTION ) );
 		$this->assertStringContainsString( 'i2w_notice=redetected', $url );
-	}
-
-	public function test_redetect_requires_capability(): void {
-		$this->post( 'i2w_redetect' );
-		wp_set_current_user( self::factory()->user->create( [ 'role' => 'author' ] ) );
-		$this->expectException( \WPDieException::class );
-		SettingsPage::redetect();
 	}
 
 	// ---------- failed list ----------
@@ -346,7 +423,7 @@ final class SettingsPageTest extends WP_UnitTestCase {
 		$other->release();
 	}
 
-	public function test_convert_now_releases_lock_even_on_failure(): void {
+	public function test_convert_now_crash_is_recorded_and_lock_released(): void {
 		$id = $this->realUpload();
 		( new Queue() )->markPending( $id );
 		$hook = static function () {
@@ -355,11 +432,25 @@ final class SettingsPageTest extends WP_UnitTestCase {
 		add_filter( 'get_attached_file', $hook );
 		try {
 			$url = $this->convertOne( $id );
+			$r   = Record::load( $id );
+			$this->assertSame( 1, $r->attempts, 'The crash counts as an attempt.' );
+			$this->assertSame( 'boom', $r->error );
+			$this->assertSame( 'pending', $r->state );
+			$this->assertStringContainsString( 'i2w_notice=convert_failed', $url );
+			$this->assertStringNotContainsString( 'boom', $url );
+			$this->assertFalse( get_option( Lock::OPTION ) );
+
+			// With two attempts already used, the next crash marks it failed, and says so.
+			$r           = Record::load( $id );
+			$r->attempts = Record::MAX_ATTEMPTS - 1;
+			$r->state    = 'pending';
+			$r->save();
+			$url = $this->convertOne( $id );
 		} finally {
 			remove_filter( 'get_attached_file', $hook );
 		}
-		$this->assertStringContainsString( 'i2w_notice=convert_failed', $url );
-		$this->assertFalse( get_option( Lock::OPTION ) );
+		$this->assertStringContainsString( 'i2w_notice=convert_gave_up', $url );
+		$this->assertSame( 'failed', Record::load( $id )->state );
 	}
 
 	public function test_convert_now_on_done_image_says_already_converted(): void {

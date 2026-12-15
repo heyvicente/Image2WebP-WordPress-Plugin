@@ -10,6 +10,8 @@ declare(strict_types=1);
 namespace Image2WebP\Admin;
 
 use Image2WebP\Conversion\Record;
+use Image2WebP\Encoder\Capabilities;
+use Image2WebP\Format;
 
 final class MediaColumn {
 
@@ -45,6 +47,9 @@ final class MediaColumn {
 		}
 		$r = Record::load( $id );
 		if ( 'failed' === $r->state ) {
+			if ( ! current_user_can( 'manage_options' ) ) {
+				return __( 'Failed', 'image2webp' ); // The reason can name server paths; admins only.
+			}
 			/* translators: %s: why the conversion failed. */
 			return sprintf( __( 'Failed: %s', 'image2webp' ), $r->error ?? __( 'unknown error', 'image2webp' ) );
 		}
@@ -72,7 +77,8 @@ final class MediaColumn {
 			}
 		}
 		if ( $source > 0 ) {
-			return '−' . max( 0, (int) round( ( 1 - $output / $source ) * 100 ) ) . '%';
+			/* translators: %s: percentage of file size saved, e.g. 63. */
+			return sprintf( __( '−%s%%', 'image2webp' ), number_format_i18n( max( 0, (int) round( ( 1 - $output / $source ) * 100 ) ) ) );
 		}
 		if ( $kept > 0 && 0 === $other ) {
 			return __( 'Already small', 'image2webp' );
@@ -93,7 +99,7 @@ final class MediaColumn {
 		if ( ! current_user_can( 'manage_options' ) || ! in_array( $post->post_mime_type, self::MIMES, true ) ) {
 			return $actions;
 		}
-		if ( 'done' === Record::load( $post->ID )->state ) {
+		if ( 'done' === Record::load( $post->ID )->state || ! Capabilities::cached()->supports( Format::Webp ) ) {
 			return $actions;
 		}
 		$url                    = wp_nonce_url(

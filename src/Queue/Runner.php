@@ -80,7 +80,7 @@ class Runner {
 						}
 					} catch ( \Throwable $e ) {
 						// The Converter records failures itself, but an exception before it counted an attempt must still count.
-						$this->recordCrash( $id, $e );
+						self::recordCrash( $id, $e );
 					}
 					if ( ! $lock->refresh() ) {
 						break 2; // Another runner took over: stop touching the queue.
@@ -127,7 +127,7 @@ class Runner {
 	}
 
 	/** Counts a thrown exception as an attempt, so a poisoned image ends up failed instead of retried forever. */
-	private function recordCrash( int $id, \Throwable $e ): void {
+	public static function recordCrash( int $id, \Throwable $e ): void {
 		try {
 			$r = Record::load( $id );
 			++$r->attempts;

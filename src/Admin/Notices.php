@@ -31,7 +31,7 @@ final class Notices {
 	public const ARG = 'i2w_notice';
 
 	/** Screens the notices appear on. */
-	private const SCREENS = [ 'upload', 'media_page_image2webp', 'dashboard' ];
+	private const SCREENS = array( 'plugins', 'upload', 'media_page_image2webp', 'dashboard' );
 
 	public static function register(): void {
 		add_action( 'admin_notices', array( self::class, 'flash' ) );
@@ -53,6 +53,9 @@ final class Notices {
 			'redetected'     => array( 'success', __( 'Checked your server again.', 'image2webp' ) ),
 			'converted'      => array( 'success', __( 'That image has been converted.', 'image2webp' ) ),
 			'convert_failed' => array( 'error', __( 'That image could not be converted this time. It will be tried again later.', 'image2webp' ) ),
+			'convert_failed_memory' => array( 'error', __( 'This server does not have enough memory to convert that image.', 'image2webp' ) ),
+			'convert_gave_up' => array( 'error', __( 'That image could not be converted and has been marked as failed. The reason is in the Media Library column.', 'image2webp' ) ),
+			'no_webp'        => array( 'error', __( 'This server can\'t make WebP images yet. Ask your host to enable Imagick or GD with WebP, then use Check again.', 'image2webp' ) ),
 			'queued'         => array( 'info', __( 'Queued — conversion is already running.', 'image2webp' ) ),
 			'already_done'   => array( 'info', __( 'Already converted. To convert it again, use Re-optimize all.', 'image2webp' ) ),
 			'not_image'      => array( 'error', __( 'Only JPEG and PNG images can be converted.', 'image2webp' ) ),
@@ -64,7 +67,8 @@ final class Notices {
 		if ( ! current_user_can( 'manage_options' ) || ! self::on_screen( array( 'upload', 'media_page_image2webp' ) ) ) {
 			return;
 		}
-		$key = isset( $_GET[ self::ARG ] ) ? sanitize_key( wp_unslash( (string) $_GET[ self::ARG ] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Display only; the key must match the fixed map.
+		$raw = isset( $_GET[ self::ARG ] ) ? wp_unslash( $_GET[ self::ARG ] ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Display only; sanitised next and must match the fixed map.
+		$key = is_string( $raw ) ? sanitize_key( $raw ) : '';
 		$map = self::messages();
 		if ( ! isset( $map[ $key ] ) ) {
 			return;

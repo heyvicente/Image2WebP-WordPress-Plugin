@@ -125,8 +125,10 @@ final class SettingsPage {
 
 		echo '<h2>' . esc_html__( 'Server check', 'image2webp' ) . '</h2><ul>';
 		echo '<li>' . esc_html( sprintf( /* translators: %s: Imagick or GD. */ __( 'Image tool: %s', 'image2webp' ), $engine ) ) . '</li>';
-		echo '<li>' . esc_html( 'WebP: ' . ( $caps->supports( Format::Webp ) ? $yes : $no ) ) . '</li>';
-		echo '<li>' . esc_html( 'AVIF: ' . ( $caps->supports( Format::Avif ) ? $yes : $no ) ) . '</li>';
+		/* translators: %s: supported or not supported. */
+		echo '<li>' . esc_html( sprintf( __( 'WebP: %s', 'image2webp' ), $caps->supports( Format::Webp ) ? $yes : $no ) ) . '</li>';
+		/* translators: %s: supported or not supported. */
+		echo '<li>' . esc_html( sprintf( __( 'AVIF: %s', 'image2webp' ), $caps->supports( Format::Avif ) ? $yes : $no ) ) . '</li>';
 		echo '</ul>';
 		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
 		echo '<input type="hidden" name="action" value="i2w_redetect">';
@@ -145,33 +147,43 @@ final class SettingsPage {
 		echo '<input type="hidden" name="action" value="i2w_save">';
 		wp_nonce_field( 'i2w_save' );
 
-		echo '<p><strong>' . esc_html__( 'Speed', 'image2webp' ) . '</strong></p>';
+		echo '<fieldset><legend><strong>' . esc_html__( 'Speed', 'image2webp' ) . '</strong></legend>';
 		$options = array(
 			'normal' => array( __( 'Normal', 'image2webp' ), __( 'Converts as many images as it can in each run. Good for most sites.', 'image2webp' ) ),
 			'gentle' => array( __( 'Gentle', 'image2webp' ), __( 'Converts one image at a time with pauses. Best for shared hosting.', 'image2webp' ) ),
 		);
 		foreach ( $options as $value => $text ) {
-			echo '<p><label><input type="radio" name="mode" value="' . esc_attr( $value ) . '"' . checked( $mode, $value, false ) . '> ';
-			echo '<strong>' . esc_html( $text[0] ) . '</strong></label><br><span class="description">' . esc_html( $text[1] ) . '</span></p>';
+			$desc = 'i2w-mode-' . $value . '-desc';
+			echo '<p><label><input type="radio" name="mode" value="' . esc_attr( $value ) . '" aria-describedby="' . esc_attr( $desc ) . '"' . checked( $mode, $value, false ) . '> ';
+			echo '<strong>' . esc_html( $text[0] ) . '</strong></label><br><span class="description" id="' . esc_attr( $desc ) . '">' . esc_html( $text[1] ) . '</span></p>';
 		}
+		echo '</fieldset>';
 
-		echo '<p><strong>' . esc_html__( 'AVIF', 'image2webp' ) . '</strong></p>';
-		echo '<p><label><input type="checkbox" name="avif" value="1"' . checked( $avif_on, true, false ) . disabled( $avif_ok, false, false ) . '> ';
+		echo '<fieldset><legend><strong>' . esc_html__( 'AVIF', 'image2webp' ) . '</strong></legend>';
+		echo '<p><label><input type="checkbox" name="avif" value="1" aria-describedby="i2w-avif-desc i2w-avif-note"' . checked( $avif_on, true, false ) . disabled( $avif_ok, false, false ) . '> ';
 		echo esc_html__( 'Also make AVIF copies (even smaller, but slower to make)', 'image2webp' ) . '</label>';
 		if ( ! $avif_ok ) {
-			echo '<br><span class="description">' . esc_html__( 'Your server cannot make AVIF images, so this is switched off. WebP works as normal.', 'image2webp' ) . '</span>';
+			echo '<br><span class="description" id="i2w-avif-desc">' . esc_html__( 'Your server cannot make AVIF images, so this is switched off. WebP works as normal.', 'image2webp' ) . '</span>';
+		} else {
+			echo '<span id="i2w-avif-desc" hidden></span>';
 		}
 		echo '</p>';
-		echo '<p class="description">' . esc_html__( 'Good to know about AVIF: it wraps images in a <picture> tag, which can affect a few themes\' styling, so it is off by default. Images that a lazy-load plugin handles with data-src get WebP only. Scripts that swap image addresses, such as some sliders or colour swatches, may undo the change.', 'image2webp' ) . '</p>';
+		echo '<p class="description" id="i2w-avif-note">' . esc_html__( 'Good to know about AVIF: it wraps images in a <picture> tag, which can affect a few themes\' styling, so it is off by default. Images that a lazy-load plugin handles with data-src get WebP only. Scripts that swap image addresses, such as some sliders or colour swatches, may undo the change.', 'image2webp' ) . '</p>';
+		echo '</fieldset>';
 
 		submit_button( __( 'Save settings', 'image2webp' ) );
 		echo '</form>';
 	}
 
 	private static function section_actions( Settings $settings, int $left ): void {
-		echo '<h2>' . esc_html__( 'Actions', 'image2webp' ) . '</h2><div style="display:flex;gap:1em;flex-wrap:wrap">';
+		$can = self::can_make_webp();
+		echo '<h2>' . esc_html__( 'Actions', 'image2webp' ) . '</h2>';
+		if ( ! $can ) {
+			echo '<p class="description">' . esc_html( Notices::messages()['no_webp'][1] ) . '</p>';
+		}
+		echo '<div style="display:flex;gap:1em;flex-wrap:wrap">';
 		if ( $settings->paused() || $left > 0 ) {
-			self::button_form( 'i2w_start', __( 'Start', 'image2webp' ), 'primary' );
+			self::button_form( 'i2w_start', __( 'Start', 'image2webp' ), 'primary', '', ! $can );
 		}
 		if ( ! $settings->paused() ) {
 			self::button_form( 'i2w_pause', __( 'Pause', 'image2webp' ), 'secondary' );
@@ -185,12 +197,12 @@ final class SettingsPage {
 		echo '</div>';
 	}
 
-	private static function button_form( string $action, string $label, string $kind, string $confirm = '' ): void {
+	private static function button_form( string $action, string $label, string $kind, string $confirm = '', bool $disabled = false ): void {
 		$onsubmit = '' === $confirm ? '' : ' onsubmit="return confirm(\'' . esc_js( $confirm ) . '\');"';
 		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"' . $onsubmit . '>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Built from esc_js() above.
 		echo '<input type="hidden" name="action" value="' . esc_attr( $action ) . '">';
 		wp_nonce_field( $action );
-		submit_button( $label, $kind, 'submit', false );
+		submit_button( $label, $kind, 'submit', false, $disabled ? array( 'disabled' => 'disabled' ) : null );
 		echo '</form>';
 	}
 
@@ -221,11 +233,12 @@ final class SettingsPage {
 		self::require_capability();
 		check_admin_referer( 'i2w_save' );
 		$settings = new Settings();
-		$mode     = isset( $_POST['mode'] ) ? sanitize_key( wp_unslash( (string) $_POST['mode'] ) ) : '';
+		$mode     = isset( $_POST['mode'] ) && is_string( $_POST['mode'] ) ? sanitize_key( wp_unslash( $_POST['mode'] ) ) : '';
 		if ( in_array( $mode, array( 'normal', 'gentle' ), true ) ) {
 			$settings->setMode( $mode );
 		}
-		$wants_avif = ! empty( $_POST['avif'] );
+		$avif_raw   = isset( $_POST['avif'] ) ? sanitize_text_field( wp_unslash( $_POST['avif'] ) ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Arrays are rejected by is_string() below.
+		$wants_avif = is_string( $avif_raw ) && '' !== $avif_raw && '0' !== $avif_raw;
 		$settings->setAvif( $wants_avif && Capabilities::cached()->supports( Format::Avif ) );
 		self::back( 'saved' );
 	}
@@ -233,6 +246,7 @@ final class SettingsPage {
 	/** Unpauses and makes sure a run is scheduled. */
 	public static function start(): void {
 		self::guard( 'i2w_start' );
+		self::refuse_without_webp();
 		( new Settings() )->setPaused( false );
 		Runner::schedule( 0 );
 		self::back( 'started' );
@@ -246,6 +260,7 @@ final class SettingsPage {
 
 	public static function reoptimize(): void {
 		self::guard( 'i2w_reoptimize' );
+		self::refuse_without_webp();
 		( new Queue() )->requeueAll( true );
 		Runner::schedule( 0 );
 		self::back( 'reoptimizing' );
@@ -263,34 +278,65 @@ final class SettingsPage {
 	 * Takes the queue lock so it never races the cron runner; if the runner has it, the image is queued instead.
 	 */
 	public static function convert_one(): void {
-		$id = isset( $_REQUEST['id'] ) ? absint( wp_unslash( (string) $_REQUEST['id'] ) ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Verified just below, per attachment.
+		$raw = isset( $_REQUEST['id'] ) ? wp_unslash( $_REQUEST['id'] ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Cast to an int just below; verified per attachment right after.
+		$id  = is_scalar( $raw ) ? absint( $raw ) : 0;
 		self::guard( 'i2w_convert_one_' . $id );
+		self::refuse_without_webp();
 
 		if ( ! in_array( (string) get_post_mime_type( $id ), array( 'image/jpeg', 'image/png' ), true ) ) {
-			self::back( 'not_image', true );
+			self::back( 'not_image' );
 		}
 		$queue = new Queue();
 		if ( 'done' === Record::load( $id )->state ) {
-			self::back( 'already_done', true );
+			self::back( 'already_done' );
 		}
 
 		$lock = new Lock();
 		if ( ! $lock->acquire() ) {
 			$queue->markPending( $id );
 			Runner::schedule( 0 );
-			self::back( 'queued', true );
+			self::back( 'queued' );
 		}
 		$notice = 'convert_failed';
 		try {
-			$queue->markPending( $id ); // Also lifts a "failed" record so it gets another go.
+			wp_raise_memory_limit( 'image' );
+			if ( function_exists( 'set_time_limit' ) && ! in_array( 'set_time_limit', array_map( 'trim', explode( ',', (string) ini_get( 'disable_functions' ) ) ), true ) ) {
+				$current = (int) ini_get( 'max_execution_time' );
+				if ( $current > 0 && $current < 120 ) {
+					set_time_limit( 120 ); // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged -- One image can take a while on a slow host.
+				}
+			}
+			if ( 'failed' === Record::load( $id )->state ) {
+				$queue->markPending( $id ); // A failed image gets a fresh set of attempts; others keep their count.
+			}
 			$result = Plugin::make_converter()->convert( $id );
-			$notice = 'done' === $result->state ? 'converted' : 'convert_failed';
-		} catch ( \Throwable ) {
-			$notice = 'convert_failed';
+			$notice = 'done' === $result->state ? 'converted' : self::failure_key( $result );
+		} catch ( \Throwable $e ) {
+			Runner::recordCrash( $id, $e );
+			$notice = self::failure_key( Record::load( $id ) );
 		} finally {
 			$lock->release();
 		}
-		self::back( $notice, true );
+		self::back( $notice );
+	}
+
+	/** Fixed message key for a record that did not finish; the raw reason never goes in the URL. */
+	private static function failure_key( Record $r ): string {
+		if ( str_contains( strtolower( (string) $r->error ), 'memory' ) ) {
+			return 'convert_failed_memory';
+		}
+		return 'failed' === $r->state ? 'convert_gave_up' : 'convert_failed';
+	}
+
+	private static function can_make_webp(): bool {
+		return Capabilities::cached()->supports( Format::Webp );
+	}
+
+	/** Stops an action that needs a WebP encoder when the server has none. */
+	private static function refuse_without_webp(): void {
+		if ( ! self::can_make_webp() ) {
+			self::back( 'no_webp' );
+		}
 	}
 
 	// ---------- helpers ----------
@@ -307,17 +353,11 @@ final class SettingsPage {
 	}
 
 	/**
-	 * Redirects with a message key and stops.
-	 *
-	 * @param bool $to_referer Go back to where the click came from (the Media Library) instead of the page.
+	 * Redirects to the plugin page with a message key and stops (the "Convert now" row action lands here too, so its result always has a notice to show on).
 	 */
-	private static function back( string $notice, bool $to_referer = false ): never {
+	private static function back( string $notice ): never {
 		$to = admin_url( 'upload.php?page=' . self::SLUG );
-		if ( $to_referer ) {
-			$ref = wp_get_referer();
-			$to  = $ref ? $ref : $to;
-		}
-		wp_safe_redirect( add_query_arg( Notices::ARG, $notice, remove_query_arg( array( Notices::ARG, '_wpnonce' ), $to ) ) );
+		wp_safe_redirect( add_query_arg( Notices::ARG, $notice, $to ) );
 		exit;
 	}
 }

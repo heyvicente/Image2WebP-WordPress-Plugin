@@ -61,11 +61,26 @@ final class MediaColumnTest extends WP_UnitTestCase {
 	}
 
 	public function test_failed_shows_escaped_reason(): void {
+		wp_set_current_user( self::factory()->user->create( [ 'role' => 'administrator' ] ) );
 		$id = $this->attachment();
 		$this->record( $id, 'failed', [], 'not enough <i>memory</i>' );
 		$html = $this->cell( $id );
 		$this->assertStringContainsString( 'Failed: not enough &lt;i&gt;memory&lt;/i&gt;', $html );
 		$this->assertStringNotContainsString( '<i>', $html );
+	}
+
+	public function test_failure_reason_is_for_admins_only(): void {
+		$id = $this->attachment();
+		$this->record( $id, 'failed', [], 'cannot write /var/www/secret' );
+		wp_set_current_user( self::factory()->user->create( [ 'role' => 'editor' ] ) );
+		$this->assertSame( 'Failed', trim( $this->cell( $id ) ) );
+	}
+
+	public function test_row_action_hidden_without_webp(): void {
+		wp_set_current_user( self::factory()->user->create( [ 'role' => 'administrator' ] ) );
+		delete_option( \Image2WebP\Encoder\Capabilities::OPTION );
+		\Image2WebP\Encoder\Capabilities::cached( static fn() => new \Image2WebP\Encoder\Capabilities( null, [] ) );
+		$this->assertSame( [], MediaColumn::row_actions( [], get_post( $this->attachment() ) ) );
 	}
 
 	public function test_non_image_shows_dash(): void {
