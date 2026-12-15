@@ -45,7 +45,7 @@ class AttachmentLookup {
 			return array();
 		}
 		sort( $paths );
-		$key = md5( implode( "\n", $paths ) );
+		$key = md5( wp_cache_get_last_changed( self::GROUP ) . "\n" . implode( "\n", $paths ) );
 		if ( ! isset( $this->memo[ $key ] ) ) {
 			$cached = wp_cache_get( $key, self::GROUP );
 			if ( ! is_array( $cached ) || ! isset( $cached['ids'], $cached['meta'] ) ) {
@@ -60,13 +60,24 @@ class AttachmentLookup {
 		return $this->memo[ $key ]['ids'];
 	}
 
-	/** Attachment metadata for an id returned by idsFor(); no query for those. */
+	/**
+	 * Trimmed attachment metadata for an id returned by idsFor(). Never queries: an attachment whose
+	 * metadata was not usable in the joined query gets an empty array (and its images stay as they were).
+	 */
 	public function metaFor( int $id ): array {
-		if ( isset( $this->meta[ $id ] ) ) {
-			return $this->meta[ $id ];
+		return $this->meta[ $id ] ?? array();
+	}
+
+	/** Makes every cached lookup stale (no database access); hooked to attachment meta changes and deletes. */
+	public static function invalidate(): void {
+		wp_cache_set_last_changed( self::GROUP );
+	}
+
+	/** Hook callback for added/updated/deleted_post_meta: the attachment keys only. */
+	public static function on_meta_change( $a = null, $b = null, $metaKey = null ): void {
+		if ( '_wp_attachment_metadata' === $metaKey || '_wp_attached_file' === $metaKey ) {
+			self::invalidate();
 		}
-		$meta = wp_get_attachment_metadata( $id );
-		return is_array( $meta ) ? $meta : array();
 	}
 
 	/** The paths worth looking up for one src path: itself, then (for a size file) the full-size and -scaled forms. */
@@ -93,24 +104,29 @@ class AttachmentLookup {
 		}
 		$files = array_keys( $want );
 		$in    = implode( ',', array_fill( 0, count( $files ), '%s' ) );
-		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
 		$sql  = $wpdb->prepare(
-			"SELECT m.post_id, m.meta_key, m.meta_value FROM {$wpdb->postmeta} f INNER JOIN {$wpdb->postmeta} m ON m.post_id = f.post_id WHERE f.meta_key = '_wp_attached_file' AND f.meta_value IN ($in) AND m.meta_key IN ('_wp_attached_file','_wp_attachment_metadata')", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			"SELECT m.post_id, m.meta_key, m.meta_value FROM {$wpdb->postmeta} f INNER JOIN {$wpdb->postmeta} m ON m.post_id = f.post_id WHERE f.meta_key = '_wp_attached_file' AND f.meta_value IN ($in)", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 			$files
 		);
 		$rows = is_string( $sql ) ? $wpdb->get_results( $sql ) : null; // phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.NotPrepared
 		$byFile = array();
 		$meta   = array();
+		$all    = array(); // Post id => meta_key => list of raw values, the shape update_meta_cache() stores.
 		foreach ( is_array( $rows ) ? $rows : array() as $row ) {
-			$id = (int) $row->post_id;
+			$id                                  = (int) $row->post_id;
+			$all[ $id ][ (string) $row->meta_key ][] = $row->meta_value;
 			if ( '_wp_attached_file' === $row->meta_key ) {
 				$byFile[ (string) $row->meta_value ] = $id;
-			} else {
+			} elseif ( '_wp_attachment_metadata' === $row->meta_key ) {
 				$value = maybe_unserialize( $row->meta_value );
 				if ( is_array( $value ) ) {
-					$meta[ $id ] = $value;
+					$meta[ $id ] = self::trim( $value );
 				}
 			}
+		}
+		// The page's other code (srcset filters, themes) reads these posts' meta: give it the whole set, never overwriting a fuller entry.
+		foreach ( $all as $id => $values ) {
+			wp_cache_add( $id, $values, 'post_meta' );
 		}
 		$ids = array();
 		foreach ( $paths as $path ) {
@@ -122,5 +138,27 @@ class AttachmentLookup {
 			}
 		}
 		return array( 'ids' => $ids, 'meta' => array_intersect_key( $meta, array_flip( $ids ) ) );
+	}
+
+	/**
+	 * Only what a srcset needs, so the cache entry stays small.
+	 *
+	 * @param array<string,mixed> $meta
+	 * @return array<string,mixed>
+	 */
+	private static function trim( array $meta ): array {
+		$out = array();
+		foreach ( array( 'file', 'width', 'height', 'original_image' ) as $k ) {
+			if ( isset( $meta[ $k ] ) ) {
+				$out[ $k ] = $meta[ $k ];
+			}
+		}
+		$out['sizes'] = array();
+		foreach ( is_array( $meta['sizes'] ?? null ) ? $meta['sizes'] : array() as $name => $size ) {
+			if ( is_array( $size ) ) {
+				$out['sizes'][ $name ] = array_intersect_key( $size, array_flip( array( 'file', 'width', 'height', 'mime-type' ) ) );
+			}
+		}
+		return $out;
 	}
 }

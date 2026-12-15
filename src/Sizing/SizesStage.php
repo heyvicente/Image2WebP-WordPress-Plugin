@@ -67,12 +67,16 @@ class SizesStage implements Stage {
 			if ( strlen( $tag ) > HtmlScanner::MAX_TAG_BYTES ) {
 				continue;
 			}
+			// Already has srcset and sizes and is not lazy: nothing to do, no parse needed.
+			if ( false !== stripos( $m[2][0], 'srcset' ) && false !== stripos( $m[2][0], 'sizes' ) && false === stripos( $m[2][0], 'lazy' ) ) {
+				continue;
+			}
 			$list = HtmlScanner::parseAttrs( $m[2][0] );
 			$info = $this->inspect( $list );
 			if ( $info['srcset'] ) {
 				$edit = $this->sizesEdit( $info, $info['width'] );
 				if ( null !== $edit ) {
-					$replace[ $i ] = $this->build( $tag, $m[1][0], $m[2][0], $edit, '' );
+					$replace[ $i ] = $this->build( $tag, $m[1][0], $m[2][0], $edit, '', $info['end'] );
 				}
 				continue;
 			}
@@ -134,7 +138,7 @@ class SizesStage implements Stage {
 		$info['srcset'] = true;
 		$width          = $info['width'] ?? $size[0];
 		$edit           = $this->sizesEdit( $info, $width );
-		return $this->build( $tag, $name, $attrs, $edit, ' srcset="' . $this->esc( $set ) . '"' );
+		return $this->build( $tag, $name, $attrs, $edit, ' srcset="' . $this->esc( $set ) . '"', $info['end'] );
 	}
 
 	/**
@@ -174,28 +178,19 @@ class SizesStage implements Stage {
 	/**
 	 * @param array{0:?array{0:int,1:int,2:string},1:string}|null $edit
 	 */
-	private function build( string $tag, string $name, string $attrs, ?array $edit, string $extra ): string {
+	private function build( string $tag, string $name, string $attrs, ?array $edit, string $extra, int $end ): string {
 		$append = $extra . ( null !== $edit ? $edit[1] : '' );
 		if ( '' === $append && ( null === $edit || null === $edit[0] ) ) {
 			return $tag;
 		}
+		// The insertion point is after the last attribute, so it comes after any replaced value: apply it first.
+		if ( '' !== $append ) {
+			$attrs = substr( $attrs, 0, $end ) . $append . substr( $attrs, $end );
+		}
 		if ( null !== $edit && null !== $edit[0] ) {
 			$attrs = substr( $attrs, 0, $edit[0][0] ) . $edit[0][2] . substr( $attrs, $edit[0][1] );
 		}
-		if ( '' !== $append ) {
-			$at    = $this->attrsEnd( $attrs );
-			$attrs = substr( $attrs, 0, $at ) . $append . substr( $attrs, $at );
-		}
 		return '<' . $name . $attrs . '>';
-	}
-
-	/** Offset just after the last attribute (before any trailing space or "/"). */
-	private function attrsEnd( string $attrs ): int {
-		$end = 0;
-		foreach ( HtmlScanner::parseAttrs( $attrs ) as $a ) {
-			$end = max( $end, $a['vend'] + ( '' === $a['quote'] ? 0 : 1 ) );
-		}
-		return $end > 0 ? $end : strlen( $attrs );
 	}
 
 	// ---------- helpers ----------
@@ -205,9 +200,10 @@ class SizesStage implements Stage {
 	 * @return array{src:?string,srcset:bool,srcsetAttr:bool,sizes:?array<string,mixed>,lazy:bool,loader:bool,width:?int}
 	 */
 	private function inspect( array $list ): array {
-		$info = array( 'src' => null, 'srcset' => false, 'srcsetAttr' => false, 'sizes' => null, 'lazy' => false, 'loader' => false, 'width' => null );
+		$info = array( 'src' => null, 'srcset' => false, 'srcsetAttr' => false, 'sizes' => null, 'lazy' => false, 'loader' => false, 'width' => null, 'end' => 0 );
 		foreach ( $list as $a ) {
-			$n = $a['name'];
+			$info['end'] = max( $info['end'], $a['vend'] + ( '' === $a['quote'] ? 0 : 1 ) );
+			$n           = $a['name'];
 			if ( 'src' === $n && null === $info['src'] && null !== $a['value'] ) {
 				$info['src'] = $a['value'];
 			} elseif ( 'srcset' === $n && ! $info['srcsetAttr'] ) {
@@ -222,6 +218,9 @@ class SizesStage implements Stage {
 			} elseif ( 1 === preg_match( HtmlScanner::LAZY, $n ) ) {
 				$info['loader'] = true;
 			}
+		}
+		if ( 0 === $info['end'] ) {
+			$info['end'] = PHP_INT_MAX; // No attributes: substr() clamps to the end.
 		}
 		return $info;
 	}

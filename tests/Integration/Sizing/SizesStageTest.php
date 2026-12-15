@@ -137,18 +137,16 @@ final class SizesStageTest extends WP_UnitTestCase {
 		$out = $this->stage()->apply( '<img src="' . wp_get_attachment_url( $id ) . '" loading="lazy">' );
 		$this->assertMatchesRegularExpression( '/srcset="[^"]*-450x\d+\.jpg 450w/', $out );
 		$this->assertStringContainsString( 'sizes="auto, ', $out );
-		$this->assertStringContainsString( 'loading="lazy">', substr( $out, 0, strpos( $out, ' srcset' ) ) . 'loading="lazy">' );
+		$this->assertStringStartsWith( '<img src="' . wp_get_attachment_url( $id ) . '" loading="lazy" srcset="', $out );
 	}
 
 	public function test_bare_size_file_img_resolved(): void {
-		$id   = $this->upload();
-		$meta = wp_get_attachment_metadata( $id );
-		$url  = $this->sizeUrl( $id, 'medium_large' );
+		$id  = $this->upload();
+		$url = $this->sizeUrl( $id, 'medium_large' );
 		$out  = $this->stage()->apply( '<img src="' . $url . '" width="768" height="512">' );
 		$this->assertMatchesRegularExpression( '/ srcset="[^"]*-450x\d+\.jpg 450w/', $out );
 		$this->assertStringContainsString( ' sizes="(max-width: 768px) 100vw, 768px"', $out, 'Eager: no auto.' );
 		$this->assertStringContainsString( $url . ' 768w', $out );
-		$this->assertNotEmpty( $meta );
 	}
 
 	public function test_sizes_use_matched_width_when_no_width_attribute(): void {
@@ -161,7 +159,7 @@ final class SizesStageTest extends WP_UnitTestCase {
 		$id   = $this->upload();
 		$file = get_post_meta( $id, '_wp_attached_file', true );
 		// An edited attachment keeps the -e file as its main file; its size files strip back to it.
-		$edited = preg_replace( '~\.jpg$~', '-e1700000000.jpg', $file );
+		$edited = preg_replace( '~\.jpg$~', '-e1700000000000.jpg', $file );
 		update_post_meta( $id, '_wp_attached_file', $edited );
 		$stem         = substr( $edited, 0, -4 );
 		$meta         = wp_get_attachment_metadata( $id );
@@ -245,12 +243,58 @@ final class SizesStageTest extends WP_UnitTestCase {
 		$this->assertSame( 0, $this->queries() - $before );
 	}
 
-	public function test_object_cache_group_and_key(): void {
+	public function test_second_request_is_served_from_the_object_cache(): void {
 		$id   = $this->upload();
-		$path = (string) get_post_meta( $id, '_wp_attached_file', true );
-		$this->stage()->apply( '<img src="' . $this->base . '/' . $path . '" loading="lazy">' );
-		$cached = wp_cache_get( md5( $path ), 'image2webp' );
-		$this->assertSame( $id, $cached['ids'][ $path ] );
+		$html = '<img src="' . wp_get_attachment_url( $id ) . '" loading="lazy">';
+		$out  = $this->stage()->apply( $html );
+		$before = $this->queries();
+		$this->assertSame( $out, $this->stage()->apply( $html ), 'A new stage (fresh request memo) gives the same result.' );
+		$this->assertSame( 0, $this->queries() - $before );
+	}
+
+	public function test_attachment_without_metadata_costs_one_query_and_is_left_alone(): void {
+		$ok  = $this->upload();
+		$bad = $this->upload();
+		delete_post_meta( $bad, '_wp_attachment_metadata' );
+		wp_cache_flush();
+		$html   = '<img src="' . wp_get_attachment_url( $ok ) . '" loading="lazy"><img src="' . wp_get_attachment_url( $bad ) . '" loading="lazy">';
+		$before = $this->queries();
+		$out    = $this->stage()->apply( $html );
+		$this->assertSame( 1, $this->queries() - $before );
+		$this->assertSame( 1, substr_count( $out, ' srcset="' ) );
+		$this->assertStringEndsWith( '<img src="' . wp_get_attachment_url( $bad ) . '" loading="lazy">', $out );
+	}
+
+	public function test_changing_attachment_metadata_makes_the_next_lookup_fresh(): void {
+		$id   = $this->upload();
+		$html = '<img src="' . wp_get_attachment_url( $id ) . '" loading="lazy">';
+		$out  = $this->stage()->apply( $html );
+		$this->assertStringContainsString( ' srcset="', $out );
+
+		$meta = wp_get_attachment_metadata( $id );
+		$meta['sizes'] = [];
+		wp_update_attachment_metadata( $id, $meta );
+		$after_update = $this->queries();
+		$this->assertSame( $html, $this->stage()->apply( $html ), 'The stale cached srcset is not served.' );
+		$this->assertSame( 1, $this->queries() - $after_update, 'A fresh lookup: one query.' );
+	}
+
+	public function test_invalidation_adds_no_query(): void {
+		$id     = $this->upload();
+		$before = $this->queries();
+		\Image2WebP\Sizing\AttachmentLookup::invalidate();
+		\Image2WebP\Sizing\AttachmentLookup::on_meta_change( 1, $id, '_wp_attachment_metadata' );
+		$this->assertSame( 0, $this->queries() - $before );
+	}
+
+	public function test_post_meta_cache_is_primed_so_other_code_adds_no_query(): void {
+		$id = $this->upload();
+		wp_cache_flush();
+		$this->stage()->apply( '<img src="' . wp_get_attachment_url( $id ) . '" loading="lazy">' );
+		$before = $this->queries();
+		get_post_meta( $id, '_wp_attachment_image_alt', true );
+		get_post_meta( $id, '_wp_attached_file', true );
+		$this->assertSame( 0, $this->queries() - $before );
 	}
 
 	public function test_at_most_two_hundred_distinct_files_are_looked_up(): void {

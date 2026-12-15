@@ -173,8 +173,11 @@ final class OutputBufferTest extends WP_UnitTestCase {
 		wp_get_upload_dir();
 		$before = $wpdb->num_queries;
 		$html   = $this->render( '<html><body><img src="' . $img . '"><img src="' . $img . '"></body></html>' );
-		$this->assertLessThanOrEqual( 1, $wpdb->num_queries - $before, 'The attachment lookup is one query, however many bare images.' );
+		$this->assertSame( 1, $wpdb->num_queries - $before, 'The attachment lookup is one query, however many bare images.' );
 		$this->assertStringContainsString( 'onequery.jpg.webp', $html );
+		$before = $wpdb->num_queries;
+		$this->render( '<html><body><img src="' . $img . '"><img src="' . $img . '"></body></html>' );
+		$this->assertSame( 0, $wpdb->num_queries - $before, 'The second page is served from the object cache.' );
 	}
 
 	public function test_avif_on_wraps_images_with_no_database_queries(): void {

@@ -43,6 +43,11 @@ final class Plugin {
 
 	/** Cron hook plus the upload, edit and AVIF-toggle hooks that feed the queue. */
 	private static function register_queue(): void {
+		// Cached size lookups go stale when an attachment's files or metadata change (no query involved).
+		foreach ( array( 'added_post_meta', 'updated_post_meta', 'deleted_post_meta' ) as $hook ) {
+			add_action( $hook, array( Sizing\AttachmentLookup::class, 'on_meta_change' ), 10, 3 );
+		}
+		add_action( 'delete_attachment', array( Sizing\AttachmentLookup::class, 'invalidate' ) );
 		add_action( Queue\Runner::HOOK, [ self::class, 'run_queue' ] );
 		// Finished conversions: purge page caches and move the shadow-stylesheet names on, together (throttled).
 		add_action( 'i2w_batch_done', [ Delivery\CachePurger::class, 'on_batch_done' ], 10, 2 );
