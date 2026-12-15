@@ -225,6 +225,42 @@ final class CleanupTest extends WP_UnitTestCase {
 		$this->assertFalse( wp_next_scheduled( CachePurger::EVENT ) );
 	}
 
+	public function test_cleanup_purges_page_caches_after_the_data_is_gone(): void {
+		$id = $this->upload();
+		$this->convert( $id );
+		update_option( 'i2w_generation', 3, true );
+		global $wpdb;
+		$ran     = 0;
+		$records = null;
+		add_filter(
+			'i2w_cache_purgers',
+			static function () use ( &$ran, &$records, $wpdb ): array {
+				return [
+					'spy' => static function () use ( &$ran, &$records, $wpdb ): void {
+						++$ran;
+						$records = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->postmeta} WHERE meta_key = %s", Record::META ) );
+					},
+				];
+			}
+		);
+		$done = 0;
+		add_action(
+			'i2w_purge_caches_done',
+			static function () use ( &$done ): void {
+				++$done;
+			}
+		);
+
+		$this->assertTrue( Cleanup::run( PHP_INT_MAX ) );
+
+		$this->assertSame( 1, $ran, 'Cached pages still point at the deleted extra sizes and copies.' );
+		$this->assertSame( 1, $done );
+		$this->assertSame( 0, $records, 'Purged once the files and records are gone.' );
+		wp_cache_delete( 'alloptions', 'options' );
+		$this->assertSame( '0', $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->options} WHERE option_name LIKE 'i2w\\_%'" ), 'No generation or last-purge row comes back.' );
+		$this->assertFalse( wp_next_scheduled( CachePurger::EVENT ) );
+	}
+
 	public function test_cleanup_does_not_follow_symlink_out_of_shadow_dir(): void {
 		$base = wp_get_upload_dir()['basedir'] . '/image2webp';
 		wp_mkdir_p( $base . '/css' );
@@ -595,5 +631,124 @@ final class CleanupTest extends WP_UnitTestCase {
 		foreach ( $ours as $path ) {
 			$this->assertFileDoesNotExist( $path, 'The last one deleted takes the copies with it.' );
 		}
+	}
+
+	/** A media translation (WPML, Polylang): a second attachment for the same file. */
+	private function twinOf( int $id ): int {
+		$twin = self::factory()->attachment->create( [ 'post_mime_type' => 'image/jpeg', 'post_status' => 'inherit' ] );
+		update_post_meta( $twin, '_wp_attached_file', get_post_meta( $id, '_wp_attached_file', true ) );
+		update_post_meta( $twin, '_wp_attachment_metadata', wp_get_attachment_metadata( $id ) );
+		return $twin;
+	}
+
+	/** What core does after `delete_attachment`: the deleted image's meta is gone. */
+	private static function forgetAttachment( int $id ): void {
+		foreach ( [ Record::META, Record::STATE_META, '_wp_attached_file', '_wp_attachment_metadata' ] as $key ) {
+			delete_post_meta( $id, $key );
+		}
+	}
+
+	public function test_deleting_a_shared_image_hands_its_copies_to_a_twin_without_a_record(): void {
+		$stem = 'hand-' . bin2hex( random_bytes( 3 ) );
+		$id   = $this->upload( $stem );
+		$file = (string) get_attached_file( $id );
+		$this->assertSame( 'done', \Image2WebP\Plugin::make_converter()->convert( $id )->state );
+		$ours = Record::load( $id )->ourFiles( dirname( $file ) );
+		array_push( $this->made, ...$ours );
+		$this->assertNotEmpty( $ours );
+		$twin = $this->twinOf( $id );
+		delete_post_meta( $twin, Record::META );
+		$state = get_post_meta( $twin, Record::STATE_META );
+
+		Cleanup::onDeleteAttachment( $id );
+		self::forgetAttachment( $id );
+
+		foreach ( $ours as $path ) {
+			$this->assertFileExists( $path, 'The twin still shows this copy.' );
+		}
+		$this->assertEqualsCanonicalizing( $ours, Record::load( $twin )->ourFiles( dirname( $file ) ), 'The twin now owns the copies.' );
+		$this->assertSame( $state, get_post_meta( $twin, Record::STATE_META ), 'The twin\'s queue state is left alone.' );
+
+		Cleanup::onDeleteAttachment( $twin );
+		foreach ( $ours as $path ) {
+			$this->assertFileDoesNotExist( $path, 'Deleting the last owner removes the copies.' );
+		}
+	}
+
+	public function test_deleting_a_shared_image_hands_its_copies_over_entries_the_twin_saw_as_foreign(): void {
+		$stem = 'handf-' . bin2hex( random_bytes( 3 ) );
+		$id   = $this->upload( $stem );
+		$file = (string) get_attached_file( $id );
+		$this->assertSame( 'done', \Image2WebP\Plugin::make_converter()->convert( $id )->state );
+		$a    = Record::load( $id );
+		$ours = $a->ourFiles( dirname( $file ) );
+		array_push( $this->made, ...$ours );
+		$main = basename( $file );
+
+		// The twin was converted after the image: it found the image's copies and recorded them as foreign.
+		$twin = $this->twinOf( $id );
+		$b    = Record::load( $twin );
+		foreach ( $a->files as $name => $formats ) {
+			foreach ( array_keys( $formats ) as $value ) {
+				$b->files[ $name ][ $value ] = [ 'state' => 'foreign', 'bytes' => 1, 'source_bytes' => 2 ];
+			}
+		}
+		$b->files[ $main ]['webp'] = [ 'state' => 'converted', 'bytes' => 99, 'source_bytes' => 100 ]; // Its own.
+		$b->state                  = 'done';
+		$b->save();
+
+		Cleanup::onDeleteAttachment( $id );
+		self::forgetAttachment( $id );
+
+		$after = Record::load( $twin );
+		$this->assertSame( 'done', $after->state );
+		$this->assertSame( 99, $after->files[ $main ]['webp']['bytes'], 'A converted entry of the twin is never replaced.' );
+		foreach ( $a->files as $name => $formats ) {
+			foreach ( $formats as $value => $entry ) {
+				$this->assertSame( 'converted', $after->files[ $name ][ $value ]['state'], $name . '.' . $value );
+			}
+		}
+
+		Cleanup::onDeleteAttachment( $twin );
+		foreach ( $ours as $path ) {
+			$this->assertFileDoesNotExist( $path, 'Deleting the twin removes the copies.' );
+		}
+	}
+
+	public function test_temp_files_of_a_crashed_encode_are_removed(): void {
+		$stem  = 'tmp-' . bin2hex( random_bytes( 3 ) );
+		$id    = $this->upload( $stem );
+		$dir   = $this->convert( $id );
+		$file  = (string) get_attached_file( $id );
+		$thumb = $dir . '/' . wp_get_attachment_metadata( $id )['sizes']['thumbnail']['file'];
+		$gone  = [ $file . '.webp.i2w-lossy-0a1b2c3d', $thumb . '.avif.i2w-lossless-0a1b2c3d.tmp-9f8e7d6c' ];
+		$kept  = [ $dir . '/' . $stem . '-other.jpg.webp.i2w-lossy-0a1b2c3d', $file . '.png.i2w-lossy-0a1b2c3d' ];
+		foreach ( array_merge( $gone, $kept ) as $path ) {
+			file_put_contents( $path, 'partial' );
+			$this->made[] = $path;
+		}
+
+		$this->assertTrue( Cleanup::run( PHP_INT_MAX ) );
+
+		foreach ( $gone as $path ) {
+			$this->assertFileDoesNotExist( $path );
+		}
+		foreach ( $kept as $path ) {
+			$this->assertFileExists( $path, 'Not a temp file of this image\'s copies.' );
+		}
+	}
+
+	public function test_deleting_an_image_removes_temp_files_of_a_crashed_encode(): void {
+		$stem = 'tmpd-' . bin2hex( random_bytes( 3 ) );
+		$id   = $this->upload( $stem );
+		$this->convert( $id );
+		$file = (string) get_attached_file( $id );
+		$temp = $file . '.webp.i2w-lossy-0a1b2c3d';
+		file_put_contents( $temp, 'partial' );
+		$this->made[] = $temp;
+
+		Cleanup::onDeleteAttachment( $id );
+
+		$this->assertFileDoesNotExist( $temp );
 	}
 }

@@ -305,17 +305,22 @@ final class Command {
 		$generation = Generation::current();
 		$total      = Cleanup::remaining();
 		$done       = false;
+		$finished   = false; // A finished cleanup has already purged the page caches.
 		try {
 			$stalls = 0;
 			$state  = [ $total, get_option( Cleanup::CURSOR, 0 ) ];
-			while ( ! Cleanup::run( self::CLEANUP_BUDGET ) ) {
+			while ( true ) {
+				$finished = Cleanup::run( self::CLEANUP_BUDGET );
+				if ( $finished ) {
+					break;
+				}
 				$left = Cleanup::remaining();
 				WP_CLI::log( sprintf( 'Cleaned %d of %d images.', $total - $left, $total ) );
 				$now    = [ $left, get_option( Cleanup::CURSOR, 0 ) ];
 				$stalls = $now === $state ? $stalls + 1 : 0;
 				$state  = $now;
 				if ( $stalls >= self::MAX_STALLS ) {
-					Cleanup::run( PHP_INT_MAX ); // One last unbudgeted attempt, then stop.
+					$finished = Cleanup::run( PHP_INT_MAX ); // One last unbudgeted attempt, then stop.
 					break;
 				}
 				if ( ! $lock->refresh() ) {
@@ -329,10 +334,15 @@ final class Command {
 		} finally {
 			$lock->release();
 			if ( $done ) {
-				// Cached pages and CDN copies still point at the deleted files: purge them. The generation moves past
-				// every value already used, so new shadow stylesheet names never match ones a CDN still holds.
+				// Cached pages and CDN copies still point at the deleted files: purge them, once (a finished cleanup
+				// already did). The generation moves past every value already used, so new shadow stylesheet names
+				// never match ones a CDN still holds.
 				update_option( Generation::OPTION, max( $generation, Generation::current() ), true );
-				CachePurger::purgeAll();
+				if ( $finished ) {
+					Generation::bump();
+				} else {
+					CachePurger::purgeAll();
+				}
 			}
 		}
 

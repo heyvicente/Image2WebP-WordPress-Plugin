@@ -55,7 +55,14 @@ final class CachePurger {
 		wp_clear_scheduled_hook( self::EVENT ); // This purge covers anything a pending trailing event would do.
 		update_option( self::OPTION, time(), false );
 		wp_set_option_autoload( self::OPTION, false ); // update_option() may leave the flag of an existing row.
+		self::purgeCaches();
+	}
 
+	/**
+	 * Purges the page caches only: no Generation bump and no option written. For the cleanup, which runs
+	 * after every option of the plugin is gone and must not bring one back.
+	 */
+	public static function purgeCaches(): void {
 		// Elementor's own CSS cache is deliberately left alone (spec: "where relevant"): our shadow copies
 		// already handle its CSS, and clearing it only forces a costly regeneration.
 		foreach ( self::purgers() as $purger ) {

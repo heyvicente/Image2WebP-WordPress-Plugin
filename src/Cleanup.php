@@ -66,7 +66,7 @@ final class Cleanup {
 			$ids = array_values( array_diff( self::recorded( self::BATCH + count( $seen ) ), $seen ) );
 			$ids = array_slice( $ids, 0, self::BATCH );
 			foreach ( $ids as $id ) {
-				$seen[] = $id; // A record that will not go away must not loop forever; finishRest() deletes it.
+				$seen[] = $id; // A record that will not go away must not loop forever; finishRest() then reports it.
 				self::cleanAttachment( $id, $base );
 				if ( $out() ) {
 					self::flushRuntime();
@@ -118,13 +118,13 @@ final class Cleanup {
 			self::flushRuntime();
 		} while ( [] !== $ids );
 
-		foreach ( [ Record::STATE_META, Queue::UPLOADING_SINCE, Record::META ] as $key ) {
-			delete_metadata( 'post', 0, $key, '', true );
-		}
-		delete_metadata( 'user', 0, Notices::DISMISSED_META, '', true );
 		if ( self::remaining() > 0 ) {
 			return false; // A record survived: keep the site-wide data so a later run can finish the job.
 		}
+		foreach ( [ Record::STATE_META, Queue::UPLOADING_SINCE ] as $key ) {
+			delete_metadata( 'post', 0, $key, '', true );
+		}
+		delete_metadata( 'user', 0, Notices::DISMISSED_META, '', true );
 
 		if ( null !== $base ) {
 			self::removeTree( $base . '/' . self::DIR, $base );
@@ -141,6 +141,9 @@ final class Cleanup {
 
 		wp_clear_scheduled_hook( Runner::HOOK );
 		wp_clear_scheduled_hook( CachePurger::EVENT );
+
+		// Cached pages still point at the deleted copies and extra sizes (core's srcset lists them too).
+		CachePurger::purgeCaches();
 		return true;
 	}
 
@@ -201,10 +204,11 @@ final class Cleanup {
 
 	/**
 	 * `delete_attachment` (before core deletes the meta and WordPress's own files): deletes the image's WebP and
-	 * AVIF copies. The extra size files themselves are left to core, which deletes every size in the metadata
-	 * and every edit backup. Reads meta WordPress has already loaded for the deletion, plus one query when the
-	 * image has a record: an attachment sharing the same file (a WPML or Polylang media translation) still
-	 * shows those copies, so they stay. Never throws.
+	 * AVIF copies and the temp files of a crashed encode. The extra size files themselves are left to core,
+	 * which deletes every size in the metadata and every edit backup. Reads meta WordPress has already loaded
+	 * for the deletion, plus one query when the image has a record: an attachment sharing the same file (a WPML
+	 * or Polylang media translation) still shows those copies, so they stay and that attachment's record takes
+	 * them over, so deleting it later removes them. Never throws.
 	 */
 	public static function onDeleteAttachment( $id ): void {
 		global $wpdb;
@@ -216,16 +220,38 @@ final class Cleanup {
 				return;
 			}
 			$stored = (string) get_post_meta( $id, '_wp_attached_file', true );
-			$shared = '' !== $stored && null !== $wpdb->get_var(
+			$twin   = '' === $stored ? null : $wpdb->get_var(
 				$wpdb->prepare( "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = '_wp_attached_file' AND meta_value = %s AND post_id <> %d LIMIT 1", $stored, $id )
 			);
-			if ( $shared ) {
+			if ( null !== $twin ) {
+				self::handOver( Record::load( $id ), (int) $twin );
 				return;
 			}
 			$meta = wp_get_attachment_metadata( $id, true );
 			self::deleteOurFiles( $id, $base, dirname( $file ), $file, is_array( $meta ) ? $meta : [], false );
 		} catch ( \Throwable ) {
 			return; // Deleting an image must always work; at worst a copy stays behind.
+		}
+	}
+
+	/**
+	 * Gives the copies a deleted image made to an attachment that shares its file, so they keep an owner.
+	 * Writes every converted entry over one the twin has not converted itself (none, foreign, failed, ...);
+	 * the twin's own converted entries and its queue state stay as they are.
+	 */
+	private static function handOver( Record $from, int $twin ): void {
+		$to      = Record::load( $twin );
+		$changed = false;
+		foreach ( $from->files as $filename => $formats ) {
+			foreach ( is_array( $formats ) ? $formats : [] as $value => $entry ) {
+				if ( 'converted' === ( $entry['state'] ?? null ) && 'converted' !== ( $to->files[ $filename ][ $value ]['state'] ?? null ) ) {
+					$to->files[ $filename ][ $value ] = $entry;
+					$changed                         = true;
+				}
+			}
+		}
+		if ( $changed ) {
+			$to->saveData();
 		}
 	}
 
@@ -266,11 +292,13 @@ final class Cleanup {
 			}
 		}
 
-		foreach ( Record::load( $id )->ourFiles( $dir ) as $path ) {
+		$record = Record::load( $id );
+		foreach ( $record->ourFiles( $dir ) as $path ) {
 			if ( ! in_array( basename( $path ), $protected, true ) ) {
 				self::deleteFile( $path, $base );
 			}
 		}
+		self::deleteTempFiles( $dir, $base, array_merge( array_map( 'strval', array_keys( $record->files ) ), $protected, $extra ) );
 
 		if ( ! $extraSizeFiles ) {
 			return;
@@ -278,6 +306,31 @@ final class Cleanup {
 		foreach ( array_unique( $extra ) as $sizeFile ) {
 			if ( '' !== $sizeFile && ! in_array( $sizeFile, $protected, true ) ) {
 				self::deleteFile( $dir . '/' . $sizeFile, $base );
+			}
+		}
+	}
+
+	/**
+	 * Deletes the temp files a fatal error or timeout mid-encode left next to these files: "<file>.webp.i2w-*"
+	 * and "<file>.avif.i2w-*" (the encoder's own ".tmp-*" files sit behind those names too). One folder scan.
+	 *
+	 * @param list<string> $names Basenames of the image's files.
+	 */
+	private static function deleteTempFiles( string $dir, string $base, array $names ): void {
+		$names = array_values( array_unique( array_filter( $names, static fn( string $n ): bool => '' !== $n && ! str_contains( $n, '/' ) && ! str_contains( $n, '\\' ) ) ) );
+		if ( [] === $names ) {
+			return;
+		}
+		$prefix = $names[0];
+		foreach ( $names as $name ) {
+			while ( '' !== $prefix && ! str_starts_with( $name, $prefix ) ) {
+				$prefix = substr( $prefix, 0, -1 );
+			}
+		}
+		$names = array_flip( $names );
+		foreach ( glob( addcslashes( $dir . '/' . $prefix, '*?[]{}\\' ) . '*.i2w-*' ) ?: [] as $path ) {
+			if ( 1 === preg_match( '~^(.+)\.([a-z]+)\.i2w-~', basename( $path ), $m ) && isset( $names[ $m[1] ] ) && null !== Format::tryFrom( $m[2] ) ) {
+				self::deleteFile( $path, $base );
 			}
 		}
 	}

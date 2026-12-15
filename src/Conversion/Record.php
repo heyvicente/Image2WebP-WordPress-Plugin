@@ -56,6 +56,12 @@ final class Record {
 	}
 
 	public function save(): void {
+		$this->saveData();
+		update_post_meta( $this->id, self::STATE_META, $this->state );
+	}
+
+	/** Saves the record but not the queue state (`_i2w_state`). */
+	public function saveData(): void {
 		update_post_meta(
 			$this->id,
 			self::META,
@@ -70,7 +76,6 @@ final class Record {
 				'force'       => $this->force,
 			]
 		);
-		update_post_meta( $this->id, self::STATE_META, $this->state );
 	}
 
 	/** True only for outputs this plugin wrote and still owns. */

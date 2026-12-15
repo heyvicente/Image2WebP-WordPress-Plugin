@@ -444,9 +444,17 @@ final class CommandTest extends WP_UnitTestCase {
 		$this->command()->convert( [], [] );
 		WP_CLI::reset();
 		add_filter( 'delete_post_metadata', static fn( $check, $object, $key ) => Record::META === $key ? false : $check, 10, 3 );
+		$purged = 0;
+		add_action(
+			'i2w_purge_caches_done',
+			static function () use ( &$purged ): void {
+				++$purged;
+			}
+		);
 
 		$this->command()->cleanup( [], [ 'yes' => true ] );
 
+		$this->assertSame( 1, $purged, 'The deleted copies are purged even when the cleanup could not finish.' );
 		$this->assertNotEmpty( WP_CLI::texts( 'warning' ) );
 		$this->assertSame( [], WP_CLI::texts( 'success' ) );
 		$this->assertFileDoesNotExist( (string) get_attached_file( $id ) . '.webp' );
