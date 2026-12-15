@@ -389,4 +389,64 @@ final class ConverterTest extends WP_UnitTestCase {
 		$other = array_values( array_diff( $this->allFilenames( $id ), [ $main ] ) )[0];
 		$this->assertTrue( $r->hasOutput( $other, Format::Webp ) );
 	}
+
+	public function test_failed_forced_reencode_keeps_ownership(): void {
+		$id   = $this->upload( 'photo.jpg' );
+		$main = basename( (string) get_attached_file( $id ) );
+		$this->converter( false )->convert( $id );
+
+		$r        = Record::load( $id );
+		$r->force = true;
+		$r->save();
+		$throwing = new class( $this->spy ) implements Encoder {
+			public function __construct( private readonly Encoder $inner ) {}
+			public function encode( string $source, string $dest, Format $format, int $quality, bool $lossless = false ): int {
+				throw new EncodeException( 'boom' );
+			}
+			public function luma( string $file, int $width ): array {
+				return $this->inner->luma( $file, $width );
+			}
+			public function dimensions( string $file ): array {
+				return $this->inner->dimensions( $file );
+			}
+		};
+		$r = ( new Converter( $throwing, $this->caps, null ) )->convert( $id );
+
+		$this->assertSame( 'pending', $r->state );
+		$this->assertSame( 'converted', $r->files[ $main ]['webp']['state'] );
+		$this->assertContains( $this->dir( $id ) . "/$main.webp", $r->ourFiles( $this->dir( $id ) ) );
+		$r = $this->converter( false )->convert( $id );
+		$this->assertSame( 'converted', $r->files[ $main ]['webp']['state'] );
+	}
+
+	public function test_attempt_is_saved_before_encoding(): void {
+		$id    = $this->upload( 'photo.jpg' );
+		$seen  = [];
+		$probe = new class( $this->spy, $seen ) implements Encoder {
+			public function __construct( private readonly Encoder $inner, public array &$seen ) {}
+			public function encode( string $source, string $dest, Format $format, int $quality, bool $lossless = false ): int {
+				$this->seen[] = (int) ( get_post_meta( $GLOBALS['i2w_probe_id'], Record::META, true )['attempts'] ?? -1 );
+				return $this->inner->encode( $source, $dest, $format, $quality, $lossless );
+			}
+			public function luma( string $file, int $width ): array {
+				return $this->inner->luma( $file, $width );
+			}
+			public function dimensions( string $file ): array {
+				return $this->inner->dimensions( $file );
+			}
+		};
+		$GLOBALS['i2w_probe_id'] = $id;
+		( new Converter( $probe, $this->caps, null ) )->convert( $id );
+		$this->assertSame( 1, $seen[0] );
+		$this->assertSame( 0, Record::load( $id )->attempts, 'Reset on success.' );
+	}
+
+	public function test_fully_converted_image_is_not_failed_for_memory(): void {
+		$id = $this->upload( 'photo.jpg' );
+		$this->converter( false )->convert( $id );
+		add_filter( 'i2w_available_memory', static fn() => 1000 );
+		$r = $this->converter( false )->convert( $id );
+		$this->assertSame( 'done', $r->state );
+		$this->assertNull( $r->error );
+	}
 }

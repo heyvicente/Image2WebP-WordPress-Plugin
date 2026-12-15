@@ -57,15 +57,25 @@ final class Converter {
 		$r->sourceFile = basename( $path );
 		$r->error      = null;
 
+		$formats = ( $this->settings ?? new Settings() )->enabledFormats( $this->caps );
+		if ( ! $this->needsWork( $r, $work, $formats, $force ) ) {
+			return $this->finish( $r );
+		}
+
 		wp_raise_memory_limit( 'image' );
-		foreach ( $work as $filename => $width ) {
+		foreach ( array_keys( $work ) as $filename ) {
 			$dims = $this->dimensions( $meta, $filename, $path );
 			if ( ! MemoryGuard::fits( $dims[0], $dims[1], MemoryGuard::available() ) ) {
+				++$r->attempts;
 				return $this->fail( $r, 'not enough memory' );
 			}
 		}
 
-		$formats  = ( $this->settings ?? new Settings() )->enabledFormats( $this->caps );
+		// Count the attempt before encoding, so a fatal or timeout mid-encode still uses one up.
+		++$r->attempts;
+		$r->state = $r->attempts >= Record::MAX_ATTEMPTS ? 'failed' : 'pending';
+		$r->save();
+
 		$failures = [];
 		$quality  = [];
 
@@ -95,12 +105,17 @@ final class Converter {
 					$flat = Format::Webp === $format && 'image/png' === $mime && PngInspector::isFlatGraphic( $source );
 					$this->convertFile( $r, $source, $dest, $filename, $format, $q, $flat, $sourceBytes );
 				} catch ( \Throwable $e ) {
-					$failures[]                              = $e->getMessage();
-					$r->files[ $filename ][ $format->value ] = [
-						'state'        => 'failed',
-						'bytes'        => 0,
-						'source_bytes' => $sourceBytes,
-					];
+					$failures[] = $e->getMessage();
+					if ( $r->hasOutput( $filename, $format ) && is_file( $dest ) ) {
+						// A forced re-encode failed: the old output is still ours and still served.
+						$r->files[ $filename ][ $format->value ] = $entry;
+					} else {
+						$r->files[ $filename ][ $format->value ] = [
+							'state'        => 'failed',
+							'bytes'        => 0,
+							'source_bytes' => $sourceBytes,
+						];
+					}
 				}
 				$r->save();
 			}
@@ -234,8 +249,24 @@ final class Converter {
 		}
 	}
 
+	/**
+	 * @param array<string,int> $work
+	 * @param list<Format>      $formats
+	 */
+	private function needsWork( Record $r, array $work, array $formats, bool $force ): bool {
+		foreach ( $formats as $format ) {
+			foreach ( array_keys( $work ) as $filename ) {
+				$entry = $r->files[ $filename ][ $format->value ] ?? null;
+				if ( null === $entry || ! in_array( $entry['state'], self::SETTLED, true ) || ( $force && 'foreign' !== $entry['state'] ) ) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/** Records a failed run; the caller has already counted the attempt. */
 	private function fail( Record $r, string $message ): Record {
-		++$r->attempts;
 		$r->error = $message;
 		$r->state = $r->attempts >= Record::MAX_ATTEMPTS ? 'failed' : 'pending';
 		$r->save();
@@ -243,8 +274,9 @@ final class Converter {
 	}
 
 	private function finish( Record $r ): Record {
-		$r->state = 'done';
-		$r->error = null;
+		$r->state    = 'done';
+		$r->attempts = 0;
+		$r->error    = null;
 		$r->force = false;
 		$r->save();
 		do_action( 'i2w_attachment_converted', $r->id, $r );
