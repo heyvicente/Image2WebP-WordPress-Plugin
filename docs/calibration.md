@@ -17,7 +17,7 @@ All values are **provisional, pending owner visual confirmation** (crops in `.ca
 | `LUMA_WIDTH` | 512 | provisional, pending owner visual confirmation |
 | `MAX_ENCODES`, `REFERENCE_WIDTH`, `SMALL_WIDTH`, `SMALL_BUMP` | 6, 1024, 300, 5 | unchanged |
 
-Revision 4: `WEBP_FIXED` 78 -> 80 and `AVIF_FIXED` 55 -> 60 so the GD/fallback path sits near the tuned photo results. Visual check passed by the controller at `SSIM_TARGET` 0.993; owner confirmation still pending. The results table below was measured with the previous fixed qualities (78/55).
+Revision 4: `WEBP_FIXED` 78 -> 80 and `AVIF_FIXED` 55 -> 60 so the GD/fallback path sits near the tuned photo results. Visual check passed by the controller at `SSIM_TARGET` 0.993; owner confirmation still pending. The results table below was refreshed with the 80/60 fixed qualities.
 
 ## Results
 
@@ -25,22 +25,22 @@ Tuned = quality chosen by `QualityTuner`; fixed = `WEBP_FIXED` / `AVIF_FIXED`. "
 
 | File | Fmt | Tuned q | SSIM | Source B | Tuned B | Saved | Fixed q | Fixed SSIM | Fixed B | Saved |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 2004-07-22-DSC_0007.jpg | webp | 90 | 0.9939 | 87348 | 65700 | 24.8% | 78 | 0.9832 | 40746 | 53.4% |
-| 2004-07-22-DSC_0007.jpg | avif | 73 | 0.9931 | 87348 | 48649 | 44.3% | 55 | 0.9825 | 35030 | 59.9% |
-| canola.jpg | webp | 86 | 0.9933 | 203156 | 70828 | 65.1% | 78 | 0.9872 | 53390 | 73.7% |
-| canola.jpg | avif | 66 | 0.9934 | 203156 | 46889 | 76.9% | 55 | 0.9869 | 38619 | 81.0% |
-| oval-or8.png | webp | 50 | 0.9976 | 25707 | 28226 | -9.8% | 78 | 0.9988 | 29930 | -16.4% |
-| oval-or8.png | avif | 40 | 0.9992 | 25707 | 6671 | 74.0% | 55 | 0.9999 | 8762 | 65.9% |
-| photo-large-33772.jpg | webp | 73 | 0.9931 | 176615 | 57018 | 67.7% | 78 | 0.9940 | 68188 | 61.4% |
-| photo-large-33772.jpg | avif | 51 | 0.9932 | 176615 | 31389 | 82.2% | 55 | 0.9941 | 39586 | 77.6% |
-| screenshot-ui.png | webp | 50 | 0.9981 | 98025 | 28528 | 70.9% | 78 | 0.9992 | 34998 | 64.3% |
-| screenshot-ui.png | avif | 40 | 0.9991 | 98025 | 14097 | 85.6% | 55 | 0.9996 | 15602 | 84.1% |
-| sugarloaf-mountain.jpg | webp | 90 | 0.9905 | 46269 | 4480 | 90.3% | 78 | 0.9832 | 2458 | 94.7% |
-| sugarloaf-mountain.jpg | avif | 80 | 0.9919 | 46269 | 2928 | 93.7% | 55 | 0.9843 | 1515 | 96.7% |
-| test8.png | webp | 50 | 0.9992 | 45231 | 22564 | 50.1% | 78 | 0.9994 | 26440 | 41.5% |
-| test8.png | avif | 40 | 0.9989 | 45231 | 67921 | -50.2% | 55 | 0.9997 | 79401 | -75.5% |
-| waffles.jpg | webp | 72 | 0.9930 | 68655 | 17282 | 74.8% | 78 | 0.9949 | 20554 | 70.1% |
-| waffles.jpg | avif | 51 | 0.9932 | 68655 | 12488 | 81.8% | 55 | 0.9949 | 14874 | 78.3% |
+| 2004-07-22-DSC_0007.jpg | webp | 90 | 0.9939 | 87348 | 65700 | 24.8% | 80 | 0.9851 | 43502 | 50.2% |
+| 2004-07-22-DSC_0007.jpg | avif | 73 | 0.9931 | 87348 | 48649 | 44.3% | 60 | 0.9877 | 39600 | 54.7% |
+| canola.jpg | webp | 86 | 0.9933 | 203156 | 70828 | 65.1% | 80 | 0.9890 | 57032 | 71.9% |
+| canola.jpg | avif | 66 | 0.9934 | 203156 | 46889 | 76.9% | 60 | 0.9904 | 42705 | 79.0% |
+| oval-or8.png | webp | 50 | 0.9976 | 25707 | 28226 | -9.8% | 80 | 0.9990 | 30378 | -18.2% |
+| oval-or8.png | avif | 40 | 0.9992 | 25707 | 6671 | 74.0% | 60 | 1.0000 | 9324 | 63.7% |
+| photo-large-33772.jpg | webp | 73 | 0.9931 | 176615 | 57018 | 67.7% | 80 | 0.9945 | 76154 | 56.9% |
+| photo-large-33772.jpg | avif | 51 | 0.9932 | 176615 | 31389 | 82.2% | 60 | 0.9949 | 49291 | 72.1% |
+| screenshot-ui.png | webp | 50 | 0.9981 | 98025 | 28528 | 70.9% | 80 | 0.9992 | 36806 | 62.5% |
+| screenshot-ui.png | avif | 40 | 0.9991 | 98025 | 14097 | 85.6% | 60 | 0.9996 | 15881 | 83.8% |
+| sugarloaf-mountain.jpg | webp | 90 | 0.9905 | 46269 | 4480 | 90.3% | 80 | 0.9838 | 2694 | 94.2% |
+| sugarloaf-mountain.jpg | avif | 80 | 0.9919 | 46269 | 2928 | 93.7% | 60 | 0.9873 | 1782 | 96.1% |
+| test8.png | webp | 50 | 0.9992 | 45231 | 22564 | 50.1% | 80 | 0.9995 | 28274 | 37.5% |
+| test8.png | avif | 40 | 0.9989 | 45231 | 67921 | -50.2% | 60 | 0.9998 | 84278 | -86.3% |
+| waffles.jpg | webp | 72 | 0.9930 | 68655 | 17282 | 74.8% | 80 | 0.9956 | 22128 | 67.8% |
+| waffles.jpg | avif | 51 | 0.9932 | 68655 | 12488 | 81.8% | 60 | 0.9964 | 17929 | 73.9% |
 
 PNG lossless WebP versus tuned lossy WebP:
 
@@ -52,10 +52,10 @@ PNG lossless WebP versus tuned lossy WebP:
 
 ## Observations
 
-- Every photo's WebP and AVIF is smaller than its JPEG, but savings shrink: 25% to 94% (DSC_0007 WebP only 24.8%, canola 65.1%, waffles 74.8%, large photo 67.7%, sugarloaf 90.3%).
-- Photos now tune above the floors: WebP q72 to 90, AVIF q51 to 80. Sugarloaf WebP (q90) hits `WEBP_MAX` at SSIM 0.9905, and DSC_0007 WebP (q90) at 0.9939, so on the tiny/low-quality sources the ceiling decides the result.
-- Tuned q over all 8 fixtures: WebP min 50, median 50, max 90; AVIF min 40, median 40, max 80. The graphics still sit on the floors.
-- At 0.993 the tuned WebP/AVIF for DSC_0007 and sugarloaf is no smaller than the fixed-quality output (fixed WebP 78 saves more); the fixed constants (78/55) now give lower SSIM than the tuner's target on photos.
-- Flat or palette PNGs can come out larger than the source as lossy WebP (oval-or8: -9.8%) or lossy AVIF (test8: -50.2%). Lossless WebP won for 2 of 3 PNGs. The conversion step (later task) should keep the smallest of source, lossy and lossless.
+- Every photo's WebP and AVIF is smaller than its JPEG. Tuned savings are 24.8% to 90.3% for WebP and 44.3% to 93.7% for AVIF (DSC_0007 WebP only 24.8%, canola 65.1%, waffles 74.8%, large photo 67.7%, sugarloaf 90.3%).
+- Tuned quality over the 8 fixtures (sorted median): WebP min 50, median 73, max 90; AVIF min 40, median 51, max 80. Photos tune at WebP q72 to 90 and AVIF q51 to 80. The three graphics still sit on the floors (WebP 50, AVIF 40).
+- Sugarloaf WebP (q90) and DSC_0007 WebP (q90) hit `WEBP_MAX`; sugarloaf AVIF (q80) hits `AVIF_MAX`. On those sources the ceiling decides the result.
+- The fixed qualities (WebP 80, AVIF 60) give photo SSIM of 0.984 to 0.996, a little below the tuned 0.993 target on DSC_0007, canola and sugarloaf, and they are larger than the tuned output on waffles and the large photo (e.g. large photo WebP 76154 B fixed vs 57018 B tuned). That is the expected cost of the no-tuning fallback path.
+- Flat or palette PNGs can come out larger than the source as lossy WebP (oval-or8: -9.8% tuned) or lossy AVIF (test8: -50.2% tuned). Lossless WebP won for 2 of 3 PNGs. The conversion step (later task) should keep the smallest of source, lossy and lossless.
 - The fixture set has no real 4000 px photo (largest real photo is 1920x1080).
 - `screenshot-ui.png` is reproducible with `bin/make-screenshot-fixture.php <output.png>`.

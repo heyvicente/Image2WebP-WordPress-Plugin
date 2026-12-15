@@ -202,6 +202,7 @@ foreach ( Format::cases() as $format ) {
 		continue;
 	}
 	$q = array_column( $sel, 2 );
+	sort( $q );
 	printf( "%s: tuned quality min %d, median %d, max %d over %d images\n", $format->value, min( $q ), $q[ intdiv( count( $q ), 2 ) ], max( $q ), count( $q ) );
 }
 echo "Report: $out/compare.html, crops in $out/crops/\n";
