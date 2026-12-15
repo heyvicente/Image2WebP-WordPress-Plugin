@@ -163,4 +163,46 @@ final class ExclusionsTest extends TestCase {
 		$this->assertStringNotContainsString( 'i2w-skip', $p );
 		$this->assertSame( $html, $ex->restore( $p, $saved ) );
 	}
+
+	private function wrapped( string $inner ): string {
+		return '<div class="i2w-skip">' . $inner . '<img src="' . self::URL . '"></div><img src="' . self::URL . '">';
+	}
+
+	/** @dataProvider trickyInner */
+	public function test_tricky_content_does_not_unbalance_wrapper( string $inner ): void {
+		$out = $this->pipeline( $this->wrapped( $inner ) );
+		$this->assertSame( 1, substr_count( $out, '.webp' ), 'only the image after the wrapper is swapped' );
+		$this->assertStringEndsWith( '.jpg.webp">', $out );
+	}
+
+	public static function trickyInner(): array {
+		return [
+			'comment'        => [ '<!-- </div> -->' ],
+			'comment open'   => [ '<!-- <div> -->' ],
+			'attribute'      => [ '<a title="</div>">x</a>' ],
+			'attribute open' => [ "<a title='<div>'>x</a>" ],
+			'script'         => [ "<script>var h='<div>'</script>" ],
+			'script close'   => [ "<script>var h='</div>'</script>" ],
+			'style'          => [ '<STYLE>/* </div> */</STYLE>' ],
+			'nested div'     => [ '<div><div></div></div>' ],
+			'self closed'    => [ '<div/>' ],
+		];
+	}
+
+	public function test_many_unclosed_skip_wrappers_are_fast_and_round_trip(): void {
+		$ex    = new Exclusions();
+		$html  = str_repeat( '<div class="i2w-skip"><p>text</p>', 2000 ) . '<img src="x.jpg">';
+		$start = hrtime( true );
+		[ $p, $saved ] = $ex->protect( $html );
+		$ms = ( hrtime( true ) - $start ) / 1e6;
+		$this->assertLessThan( 50, $ms );
+		$this->assertSame( $html, $ex->restore( $p, $saved ) );
+
+		$html = str_repeat( '<p class="i2w-skip">text', 2000 );
+		$start = hrtime( true );
+		[ $p, $saved ] = $ex->protect( $html );
+		$ms = ( hrtime( true ) - $start ) / 1e6;
+		$this->assertLessThan( 50, $ms );
+		$this->assertSame( $html, $ex->restore( $p, $saved ) );
+	}
 }

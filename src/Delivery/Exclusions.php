@@ -17,10 +17,14 @@ final class Exclusions {
 
 	private const VOID           = array( 'img', 'source', 'input', 'br', 'hr', 'meta', 'link', 'area', 'embed', 'wbr', 'track', 'col', 'base', 'param' );
 	private const MAX_SCAN_TAGS  = 1000;
+	private const PAGE_SCAN_TAGS = 5000;
 	private const MAX_SCAN_BYTES = 524288;
 
 	// A tag with quote-aware attributes, so a ">" inside an attribute value does not end it early.
 	private const TAG = '<[a-z][^\s>/]*+(?:[^>"\']++|"[^"]*+"|\'[^\']*+\')*+>';
+
+	/** Tags still allowed to be scanned for close tags on this page. */
+	private int $tagBudget = 0;
 
 	/**
 	 * @return array{0: string, 1: array<string,string>} Protected HTML and placeholder => original tag.
@@ -46,7 +50,8 @@ final class Exclusions {
 		// Skip pass first: a skipped subtree may contain meta/icon tags, and those
 		// placeholders must not end up nested inside an already-saved span.
 		if ( $skip ) {
-			$html = $this->protectSkipped( $html, $stash );
+			$this->tagBudget = self::PAGE_SCAN_TAGS;
+			$html            = $this->protectSkipped( $html, $stash );
 		}
 		if ( $meta ) {
 			$html = $this->replace(
@@ -93,25 +98,63 @@ final class Exclusions {
 
 	/**
 	 * Offset just after the close tag matching an open tag that ends at $from, or null.
+	 *
+	 * Every tag is consumed whole (quote-aware), so a "</div>" inside an attribute
+	 * value never counts. Comments and script/style bodies are stepped over. Scanning
+	 * stops at a per-element bound and at the page-wide tag budget.
 	 */
 	private function findClose( string $html, string $name, int $from ): ?int {
-		$pattern = '~<(/?)' . preg_quote( $name, '~' ) . '(?=[\s/>])(?:[^>"\']++|"[^"]*+"|\'[^\']*+\')*+>~i';
-		$depth   = 1;
-		$offset  = $from;
-		$limit   = $from + self::MAX_SCAN_BYTES;
-		for ( $i = 0; $i < self::MAX_SCAN_TAGS && preg_match( $pattern, $html, $m, PREG_OFFSET_CAPTURE, $offset ); $i++ ) {
-			$pos = $m[0][1];
-			if ( $pos > $limit ) {
+		$want  = strtolower( $name );
+		$depth = 1;
+		$pos   = $from;
+		$limit = $from + self::MAX_SCAN_BYTES;
+		$local = 0;
+		while ( $local < self::MAX_SCAN_TAGS && $this->tagBudget > 0
+			&& preg_match( '~<(?:(!--)|(/?)([a-z][^\s>/]*+))~i', $html, $m, PREG_OFFSET_CAPTURE, $pos ) ) {
+			--$this->tagBudget;
+			++$local;
+			$at = $m[0][1];
+			if ( $at > $limit ) {
 				return null;
 			}
-			$offset = $pos + strlen( $m[0][0] );
-			if ( '/' === $m[1][0] ) {
-				--$depth;
-			} elseif ( ! str_ends_with( $m[0][0], '/>' ) ) {
-				++$depth;
+			if ( -1 !== $m[1][1] ) { // Comment.
+				$end = strpos( $html, '-->', $at + 4 );
+				if ( false === $end ) {
+					return null;
+				}
+				$pos = $end + 3;
+				continue;
 			}
-			if ( 0 === $depth ) {
-				return $offset;
+			$tn    = strtolower( $m[3][0] );
+			$after = $at + strlen( $m[0][0] );
+			if ( ! preg_match( '~(?:[^>"\']++|"[^"]*+"|\'[^\']*+\')*+>~A', $html, $t, 0, $after ) ) {
+				return null;
+			}
+			$pos     = $after + strlen( $t[0] );
+			$closing = '/' === $m[2][0];
+			$self    = str_ends_with( $t[0], '/>' );
+
+			if ( ( 'script' === $tn || 'style' === $tn ) && ! $closing && ! $self ) {
+				$c = stripos( $html, '</' . $tn, $pos );
+				$g = false === $c ? false : strpos( $html, '>', $c );
+				if ( false === $g ) {
+					return null;
+				}
+				$pos = $g + 1;
+				if ( $tn === $want && 1 === $depth ) {
+					return $pos;
+				}
+				continue;
+			}
+			if ( $tn !== $want ) {
+				continue;
+			}
+			if ( $closing ) {
+				if ( 0 === --$depth ) {
+					return $pos;
+				}
+			} elseif ( ! $self ) {
+				++$depth;
 			}
 		}
 		return null;

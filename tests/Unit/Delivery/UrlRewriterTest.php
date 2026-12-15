@@ -219,6 +219,28 @@ final class UrlRewriterTest extends TestCase {
 		$this->assertSame( $in, $this->rw()->rewrite( $in ) );
 	}
 
+	public function test_trailing_punctuation_still_swapped(): void {
+		$u = $this->u( 'a.jpg' );
+		$w = $this->u( 'a.jpg.webp' );
+		foreach ( [
+			"see $u. Next"       => "see $w. Next",
+			"$u: nice"           => "$w: nice",
+			"`$u`"               => "`$w`",
+			"[$u]"               => "[$w]",
+			"{u:$u}"             => "{u:$w}",
+			"$u|$u"              => "$w|$w",
+			"x $u..."            => "x $w...",
+			"$u;"                => "$w;",
+		] as $in => $expected ) {
+			$this->assertSame( $expected, $this->rw()->rewrite( (string) $in ), (string) $in );
+		}
+	}
+
+	public function test_punctuation_does_not_hide_non_images(): void {
+		$in = $this->u( 'a.jpg.webp' ) . '. ' . $this->u( 'a.jpg.bak' ) . ': ' . $this->u( 'a.jpg' ) . '/foo.';
+		$this->assertSame( $in, $this->rw()->rewrite( $in ) );
+	}
+
 	public function test_fifty_image_page_median_under_budget(): void {
 		for ( $i = 0; $i < 50; $i++ ) {
 			file_put_contents( $this->dir . "/2026/12/p$i.jpg", 'x' );
