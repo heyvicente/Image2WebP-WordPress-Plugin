@@ -311,6 +311,11 @@ final class SizesStageTest extends WP_UnitTestCase {
 		$this->assertSame( $html, $out );
 	}
 
+	/**
+	 * Strict budget: left out of the default suites, run with `composer test:perf`.
+	 *
+	 * @group perf
+	 */
 	public function test_fifty_bare_images_cost_under_5ms_beyond_the_query(): void {
 		$urls = [];
 		for ( $n = 0; $n < 5; $n++ ) {

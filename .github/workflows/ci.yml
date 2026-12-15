@@ -35,3 +35,25 @@ jobs:
           php bin/build-manifest.php > /dev/null
           git archive --format=zip --prefix=image2webp/ -o "$RUNNER_TEMP/image2webp.zip" HEAD
           bin/check-release-zip.sh "$RUNNER_TEMP/image2webp.zip"
+
+  # The strict visitor-side budget (5 ms for a 50-image page). Shared runners are too noisy to gate on it,
+  # so it never fails the build: read the medians in the log. A loose 10 ms guard stays in `composer test`.
+  perf:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the test image
+        run: docker compose build
+      - name: Cache Composer downloads
+        uses: actions/cache@v4
+        with:
+          path: .composer-cache
+          key: composer-${{ runner.os }}-${{ hashFiles('composer.lock') }}
+          restore-keys: composer-${{ runner.os }}-
+      - name: Install dependencies
+        run: docker compose run --rm -e COMPOSER_CACHE_DIR=/app/.composer-cache test composer install
+      - name: Performance budget (medians)
+        run: docker compose run --rm test composer test:perf

@@ -27,6 +27,7 @@ jobs:
       - name: Install dependencies
         run: docker compose run --rm test composer install
       - name: Tests
+        # The strict performance group is left out (see the perf job in ci.yml); the loose guard runs here.
         run: docker compose run --rm test composer test
       - name: Lint
         run: docker compose run --rm test composer lint

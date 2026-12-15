@@ -54,6 +54,11 @@
             "@test:unit",
             "@test:integration"
         ],
+        "test:perf": [
+            "@putenv I2W_PERF_VERBOSE=1",
+            "phpunit -c phpunit.xml.dist --group perf --exclude-group none",
+            "phpunit -c phpunit-integration.xml.dist --group perf --exclude-group none"
+        ],
         "lint": "phpcs"
     }
 }

@@ -9,4 +9,10 @@
 			<directory suffix="Test.php">tests/Integration</directory>
 		</testsuite>
 	</testsuites>
+	<!-- The strict performance budget runs on its own: composer test:perf. -->
+	<groups>
+		<exclude>
+			<group>perf</group>
+		</exclude>
+	</groups>
 </phpunit>

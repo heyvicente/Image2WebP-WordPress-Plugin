@@ -16,7 +16,9 @@ use Image2WebP\Sizing\SizesStage;
 use PHPUnit\Framework\TestCase;
 
 /**
- * @group perf
+ * The visitor-side budget (spec: under 5 ms for a 50-image page). The strict checks are in group `perf`, which
+ * the default suites leave out (a shared CI host is too noisy to gate on them): run `composer test:perf`.
+ * One loose guard against big regressions stays in the gating suite.
  */
 final class PerformanceTest extends TestCase {
 
@@ -33,6 +35,9 @@ final class PerformanceTest extends TestCase {
 
 	private string $root;
 
+	/** Milliseconds the best batch median must stay under. */
+	private float $budget = 5.0;
+
 	protected function setUp(): void {
 		$this->root = sys_get_temp_dir() . '/i2w-perf-' . bin2hex( random_bytes( 6 ) );
 	}
@@ -48,32 +53,56 @@ final class PerformanceTest extends TestCase {
 		rmdir( $this->root );
 	}
 
+	/**
+	 * @group perf
+	 */
 	public function test_fifty_image_page_under_5ms_median(): void {
 		$this->run_fifty( false );
 	}
 
+	/**
+	 * @group perf
+	 */
 	public function test_fifty_image_page_with_avif_under_5ms_median(): void {
 		$out = $this->run_fifty( true );
 		$this->assertGreaterThanOrEqual( 40, substr_count( $out, '<picture style="display:contents"><source type="image/avif"' ), 'Every content image is wrapped.' );
 		$this->assertGreaterThanOrEqual( 50, substr_count( $out, 'image-set(' ), 'Inline backgrounds get image-set.' );
 	}
 
+	/**
+	 * @group perf
+	 */
 	public function test_fifty_image_elementor_page_under_5ms_median(): void {
 		$this->run_elementor( false, true );
 	}
 
+	/**
+	 * @group perf
+	 */
 	public function test_fifty_image_elementor_page_with_avif_under_5ms_median(): void {
 		// Ten eager images: the most the stage works out on a page (ElementorEagerStage::MAX_EAGER).
 		$this->run_elementor( true, true, ElementorEagerStage::MAX_EAGER );
 	}
 
+	/**
+	 * @group perf
+	 */
 	public function test_fifty_image_elementor_page_all_eager_with_avif_under_5ms_median(): void {
 		// Every image eager (lazy loading turned off): the cap holds the cost at ten images.
 		$this->run_elementor( true, true, 50 );
 	}
 
+	/**
+	 * @group perf
+	 */
 	public function test_fifty_image_elementor_page_decoding_meta_under_5ms_median(): void {
 		$this->run_elementor( false, false );
+	}
+
+	/** Gating regression guard: the heaviest common case (Elementor, AVIF, ten eager images), at twice the budget. */
+	public function test_fifty_image_elementor_page_with_avif_stays_under_10ms_regression_guard(): void {
+		$this->budget = 10.0;
+		$this->run_elementor( true, true, ElementorEagerStage::MAX_EAGER );
 	}
 
 	/**
@@ -137,6 +166,9 @@ final class PerformanceTest extends TestCase {
 		return $data;
 	}
 
+	/**
+	 * @group perf
+	 */
 	public function test_ten_warm_stylesheet_links_cost_under_1ms(): void {
 		$html = (string) file_get_contents( dirname( __DIR__, 2 ) . '/fixtures/pages/fifty-images.html' );
 		$base = 'https://ex.test/wp-content';
@@ -245,7 +277,7 @@ final class PerformanceTest extends TestCase {
 
 		$this->assertGreaterThan( 200, substr_count( $out, '.webp' ), 'The work was really done.' );
 		$this->assertStringContainsString( 'content="' . self::BASE . '/2026/12/photo-00.jpg"', $out, 'og:image stays as it was.' );
-		$this->assertLessThan( 5.0, $median );
+		$this->assertLessThan( $this->budget, $median );
 		return $out;
 	}
 }
