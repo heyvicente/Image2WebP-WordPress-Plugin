@@ -104,9 +104,9 @@ final class AvifStageTest extends TestCase {
 		$this->assertStringStartsWith( '<picture style="display:contents"><source type="image/avif" srcset="' . $this->u( 'c-150x150.jpg' ) . ' 150w, ' . $this->u( 'a.jpg.avif' ) . ' 800w"><img ', $out );
 	}
 
-	public function test_src_with_avif_but_srcset_without_any_is_wrapped_with_all_candidates(): void {
-		$out = $this->stage()->apply( '<img src="' . $this->u( 'a.jpg' ) . '" srcset="' . $this->u( 'c-150x150.jpg' ) . ' 150w, ' . $this->u( 'b.png' ) . ' 200w">' );
-		$this->assertStringStartsWith( '<picture style="display:contents"><source type="image/avif" srcset="' . $this->u( 'c-150x150.jpg' ) . ' 150w, ' . $this->u( 'b.png' ) . ' 200w"><img ', $out );
+	public function test_src_with_avif_but_srcset_without_any_is_not_wrapped(): void {
+		$html = '<img src="' . $this->u( 'a.jpg' ) . '" srcset="' . $this->u( 'c-150x150.jpg' ) . ' 150w, ' . $this->u( 'b.png' ) . ' 200w">';
+		$this->assertSame( $html, $this->stage()->apply( $html ) );
 	}
 
 	public function test_srcset_without_any_avif_and_src_without_avif_is_left_alone(): void {

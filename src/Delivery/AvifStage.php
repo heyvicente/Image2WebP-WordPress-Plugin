@@ -24,7 +24,7 @@ use Image2WebP\Format;
  * - Tags longer than 16 KB are skipped (they only get WebP).
  * - Not wrapped: an <img> with any lazy-load attribute (data-src, data-srcset, data-lazy-src,
  *   data-lazy-srcset, data-original, data-lazy). A loader swaps attributes on the <img>, but a browser
- *   would keep choosing the <source>, so wrapping would defeat the loader. Wrapped when src has AVIF even if no srcset candidate does. Also not wrapped: any <img> inside
+ *   would keep choosing the <source>, so wrapping would defeat the loader. With a srcset, at least one candidate must have AVIF (src alone gains nothing); with no srcset, the src's AVIF is enough. Also not wrapped: any <img> inside
  *   <picture>, <noscript>, <svg> (including <foreignObject>), <template>, <script>, <style>, <textarea>,
  *   <title>, <math>, an HTML comment, or the attribute value of another tag.
  * - Inline style="" attributes: for every `background-image` declaration, the declaration is kept as it
@@ -229,7 +229,7 @@ final class AvifStage implements Stage {
 		if ( $hasSet ) {
 			preg_match_all( '~\s*+([^\s,][^\s]*?)(?:\s++([^,\s][^,]*?))?\s*+(?:,|$)~', (string) $srcset['value'], $mm, PREG_SET_ORDER );
 			$entries = array();
-			$any     = null !== $avifSrc;
+			$any     = false; // With a srcset the browser ignores src, so only a candidate with AVIF makes the picture useful.
 			foreach ( $mm as $e ) {
 				$avif      = $this->avif( $e[1] );
 				$any       = $any || null !== $avif;
