@@ -1,0 +1,19 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the test image
+        run: docker compose build
+      - name: Install dependencies
+        run: docker compose run --rm test composer install
+      - name: Tests
+        run: docker compose run --rm test composer test
+      - name: Lint
+        run: docker compose run --rm test composer lint

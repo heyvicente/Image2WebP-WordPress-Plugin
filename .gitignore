@@ -1,0 +1,8 @@
+/vendor/
+/wordpress/
+/.calibration/
+/.superpowers/
+/.phpunit.result.cache
+/.phpunit.cache/
+/composer.phar
+*.zip

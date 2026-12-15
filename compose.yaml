@@ -1,0 +1,16 @@
+services:
+  db:
+    image: mariadb:11
+    environment:
+      MARIADB_ROOT_PASSWORD: root
+      MARIADB_DATABASE: wp_tests
+
+  test:
+    build: .
+    working_dir: /app
+    volumes:
+      - .:/app
+    environment:
+      WP_TESTS_DB_HOST: db
+    depends_on:
+      - db

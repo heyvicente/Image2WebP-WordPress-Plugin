@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<ruleset name="Image2WebP">
+	<description>Security sniffs from the WordPress Coding Standards.</description>
+
+	<file>src</file>
+	<file>image2webp.php</file>
+
+	<arg name="extensions" value="php"/>
+	<arg value="ps"/>
+
+	<config name="testVersion" value="8.5-"/>
+
+	<rule ref="WordPress.Security"/>
+</ruleset>
