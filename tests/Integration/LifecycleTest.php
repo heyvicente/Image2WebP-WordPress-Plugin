@@ -216,24 +216,28 @@ final class LifecycleTest extends WP_UnitTestCase {
 			restore_current_blog();
 		}
 
+		$generations = [];
 		foreach ( $sites as $site ) {
 			switch_to_blog( $site );
 			update_option( Lock::OPTION, time() . ':x' );
+			$generations[ $site ] = Generation::current();
 			restore_current_blog();
 		}
-		$purged = 0;
+		$purged = [];
 		add_action(
 			'i2w_purge_caches_done',
 			static function () use ( &$purged ): void {
-				++$purged;
+				$purged[] = get_current_blog_id();
 			}
 		);
 
 		Lifecycle::deactivate( true );
 
-		$this->assertSame( 1, $purged, 'One purge, not one per site.' );
+		$this->assertEqualsCanonicalizing( $sites, $purged, 'Every site\'s pages point at the copies: one purge per site.' );
 		foreach ( $sites as $site ) {
 			switch_to_blog( $site );
+			$this->assertSame( $generations[ $site ] + 1, Generation::current(), 'Site ' . $site );
+			$this->assertFalse( wp_next_scheduled( CachePurger::EVENT ), 'Site ' . $site );
 			$this->assertFalse( wp_next_scheduled( Runner::HOOK ), 'Site ' . $site );
 			wp_cache_delete( Lock::OPTION, 'options' );
 			$this->assertFalse( get_option( Lock::OPTION ), 'Site ' . $site );

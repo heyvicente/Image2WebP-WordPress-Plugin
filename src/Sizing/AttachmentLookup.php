@@ -15,8 +15,9 @@ namespace Image2WebP\Sizing;
  * costs a query per image. The result is kept in the object cache (group `image2webp`, one hour) and
  * in memory for the rest of the request.
  *
- * The WordPress post_meta cache is deliberately not primed from this partial result: other code reads
- * every key of a post from it, and a half-filled entry would make their meta look empty.
+ * The query returns every meta row of the attachments it finds, so their WordPress post_meta cache entries
+ * are primed from it (wp_cache_add(), so a fuller entry is never overwritten): srcset filters and themes
+ * reading those posts' meta afterwards cost no query either.
  */
 class AttachmentLookup {
 

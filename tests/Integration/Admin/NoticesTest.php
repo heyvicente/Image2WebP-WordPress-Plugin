@@ -59,6 +59,7 @@ final class NoticesTest extends WP_UnitTestCase {
 		$this->assertNotSame( '', $this->conflict( 'dashboard' ) );
 		$this->assertNotSame( '', $this->conflict( 'media_page_image2webp' ) );
 		$this->assertNotSame( '', $this->conflict( 'plugins' ) );
+		$this->assertNotSame( '', $this->conflict( 'plugins-network' ) );
 		$this->assertSame( '', $this->conflict( 'edit-post' ) );
 		$this->assertSame( '', $this->conflict( 'options-general' ) );
 	}
@@ -166,5 +167,6 @@ final class NoticesTest extends WP_UnitTestCase {
 		$this->assertNotFalse( has_action( 'admin_post_i2w_convert_one', [ \Image2WebP\Admin\SettingsPage::class, 'convert_one' ] ) );
 		$this->assertNotFalse( has_filter( 'manage_media_columns', [ \Image2WebP\Admin\MediaColumn::class, 'add_column' ] ) );
 		$this->assertNotFalse( has_action( 'admin_notices', [ Notices::class, 'conflict' ] ) );
+		$this->assertNotFalse( has_action( 'network_admin_notices', [ Notices::class, 'conflict' ] ), 'The network Plugins screen too.' );
 	}
 }

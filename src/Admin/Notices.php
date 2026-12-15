@@ -31,11 +31,12 @@ final class Notices {
 	public const ARG = 'i2w_notice';
 
 	/** Screens the notices appear on. */
-	private const SCREENS = array( 'plugins', 'upload', 'media_page_image2webp', 'dashboard' );
+	private const SCREENS = array( 'plugins', 'plugins-network', 'upload', 'media_page_image2webp', 'dashboard' );
 
 	public static function register(): void {
 		add_action( 'admin_notices', array( self::class, 'flash' ) );
 		add_action( 'admin_notices', array( self::class, 'conflict' ) );
+		add_action( 'network_admin_notices', array( self::class, 'conflict' ) ); // The network Plugins screen.
 		add_action( 'admin_post_i2w_dismiss_conflicts', array( self::class, 'dismiss' ) );
 	}
 

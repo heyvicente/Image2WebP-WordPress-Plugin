@@ -53,12 +53,18 @@ final class Lifecycle {
 	 */
 	public static function deactivate( bool $network_wide = false ): void {
 		if ( $network_wide && is_multisite() && ! wp_is_large_network() ) {
-			// Leftover events on a large network are harmless: nothing handles them once the plugin is off.
-			self::eachSite( [ self::class, 'stopJob' ] );
+			// Every site's cached pages point at its copies: stop and purge each one. On a large network only
+			// this site; leftover events there are harmless, nothing handles them once the plugin is off.
+			self::eachSite(
+				static function (): void {
+					self::stopJob();
+					CachePurger::purgeAll();
+				}
+			);
+			return;
 		}
 		self::stopJob();
-		CachePurger::purgeAll(); // Once, here; it also clears the trailing purge event.
-		wp_clear_scheduled_hook( CachePurger::EVENT );
+		CachePurger::purgeAll(); // It also clears the trailing purge event.
 	}
 
 	/**
