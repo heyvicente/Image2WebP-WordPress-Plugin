@@ -17,7 +17,7 @@ final class Plugin {
 	 * Registers every hook. Later tasks add their registrations here.
 	 */
 	public static function boot(): void {
-		$capabilities = Capabilities::detect();
+		$capabilities = Capabilities::cached();
 		$problems     = Requirements::problems(
 			PHP_VERSION,
 			(string) get_bloginfo( 'version' ),

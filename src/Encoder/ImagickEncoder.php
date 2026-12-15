@@ -15,6 +15,8 @@ use Image2WebP\Format;
 
 final class ImagickEncoder implements Encoder {
 
+	use EncoderSupport;
+
 	public function encode( string $source, string $dest, Format $format, int $quality, bool $lossless = false ): int {
 		return AtomicWriter::write(
 			$dest,
@@ -22,9 +24,7 @@ final class ImagickEncoder implements Encoder {
 				$im = $this->open( $source );
 				try {
 					$im->autoOrient();
-					if ( [] !== $im->getImageProfiles( 'icc', false ) ) {
-						$im->transformImageColorspace( \Imagick::COLORSPACE_SRGB );
-					}
+					$this->toSrgb( $im );
 					$im->stripImage();
 					$im->setImageFormat( $format->value );
 					$im->setImageCompressionQuality( $quality );
@@ -45,7 +45,7 @@ final class ImagickEncoder implements Encoder {
 		$im = $this->open( $file );
 		try {
 			$im->autoOrient();
-			$height = max( 1, (int) round( $im->getImageHeight() * $width / max( 1, $im->getImageWidth() ) ) );
+			$height = self::scaledHeight( $im->getImageWidth(), $im->getImageHeight(), $width );
 			$im->resizeImage( $width, $height, \Imagick::FILTER_TRIANGLE, 1 );
 			$im->setImageType( \Imagick::IMGTYPE_GRAYSCALE );
 			$pixels = $im->exportImagePixels( 0, 0, $width, $height, 'I', \Imagick::PIXEL_CHAR );
@@ -57,18 +57,24 @@ final class ImagickEncoder implements Encoder {
 		}
 	}
 
-	public function dimensions( string $file ): array {
-		$size = @getimagesize( $file );
-		if ( false === $size ) {
-			throw new EncodeException( 'Could not read the image size.' );
+	/**
+	 * Converts pixels to sRGB, using the embedded profile when there is one, so
+	 * stripping the profile afterwards does not change how colours look.
+	 */
+	private function toSrgb( \Imagick $im ): void {
+		$profiles = $im->getImageProfiles( 'icc', true );
+		$icc      = $profiles['icc'] ?? '';
+
+		if ( '' !== $icc && ! str_contains( substr( $icc, 0, 1024 ), 'sRGB' ) ) {
+			$srgb = (string) file_get_contents( __DIR__ . '/srgb.icc' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+			$im->profileImage( 'icc', $srgb );
+		} elseif ( \Imagick::COLORSPACE_CMYK === $im->getImageColorspace() ) {
+			$im->transformImageColorspace( \Imagick::COLORSPACE_SRGB );
 		}
-		return [ $size[0], $size[1] ];
 	}
 
 	private function open( string $file ): \Imagick {
-		if ( ! is_file( $file ) ) {
-			throw new EncodeException( 'The source image does not exist.' );
-		}
+		self::requireFile( $file );
 		try {
 			$im = new \Imagick();
 			$im->readImage( $file );

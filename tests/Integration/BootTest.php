@@ -24,4 +24,33 @@ final class BootTest extends WP_UnitTestCase {
 		\Image2WebP\Plugin::render_problems( [ 'x' ] );
 		$this->assertSame( '', ob_get_clean() );
 	}
+
+	public function test_capabilities_are_probed_once_then_cached(): void {
+		delete_option( \Image2WebP\Encoder\Capabilities::OPTION );
+		$probes   = 0;
+		$detector = static function () use ( &$probes ) {
+			++$probes;
+			return new \Image2WebP\Encoder\Capabilities( 'gd', [ \Image2WebP\Format::Webp ] );
+		};
+
+		$first  = \Image2WebP\Encoder\Capabilities::cached( $detector );
+		$second = \Image2WebP\Encoder\Capabilities::cached( $detector );
+
+		$this->assertSame( 1, $probes );
+		$this->assertSame( 'gd', $second->engine );
+		$this->assertSame( 'gd', $second->engineFor( \Image2WebP\Format::Webp ) );
+		$this->assertEquals( $first->formats, $second->formats );
+	}
+
+	public function test_cache_is_invalidated_when_the_server_changes(): void {
+		update_option( \Image2WebP\Encoder\Capabilities::OPTION, [ 'fingerprint' => 'old', 'engine' => 'gd', 'engines' => [ 'webp' => 'gd' ] ] );
+		$probes = 0;
+		\Image2WebP\Encoder\Capabilities::cached(
+			static function () use ( &$probes ) {
+				++$probes;
+				return new \Image2WebP\Encoder\Capabilities( null, [] );
+			}
+		);
+		$this->assertSame( 1, $probes );
+	}
 }

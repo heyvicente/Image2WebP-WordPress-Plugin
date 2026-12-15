@@ -6,6 +6,7 @@ namespace Image2WebP\Tests\Unit\Encoder;
 use Image2WebP\Encoder\AtomicWriter;
 use Image2WebP\Encoder\Capabilities;
 use Image2WebP\Encoder\EncodeException;
+use Image2WebP\Encoder\EncoderFactory;
 use Image2WebP\Encoder\Encoder;
 use Image2WebP\Encoder\GdEncoder;
 use Image2WebP\Encoder\ImagickEncoder;
@@ -59,6 +60,13 @@ final class EncoderTest extends TestCase {
 		imagefilledellipse( $png, 200, 200, 200, 200, imagecolorallocatealpha( $png, 200, 30, 30, 0 ) );
 		imagepng( $png, $dir . '/alpha.png' );
 
+		// profiled.png: (100,200,100) tagged with a wide-gamut Adobe RGB profile.
+		$tagged = new \Imagick();
+		$tagged->newImage( 8, 8, new \ImagickPixel( 'rgb(100,200,100)' ) );
+		$tagged->setImageFormat( 'png' );
+		$tagged->profileImage( 'icc', (string) file_get_contents( dirname( __DIR__, 2 ) . '/fixtures/AdobeCompat-v2.icc' ) );
+		$tagged->writeImage( $dir . '/profiled.png' );
+
 		file_put_contents( $dir . '/not-an-image.jpg', 'this is plain text, not an image' );
 	}
 
@@ -83,7 +91,7 @@ final class EncoderTest extends TestCase {
 			if ( ! class_exists( \Imagick::class ) || ! in_array( 'WEBP', \Imagick::queryFormats(), true ) ) {
 				$this->markTestSkipped( 'Imagick with WebP is not available.' );
 			}
-			if ( Format::Avif === $format && ! Capabilities::detect()->supports( Format::Avif ) ) {
+			if ( Format::Avif === $format && 'imagick' !== Capabilities::detect()->engineFor( Format::Avif ) ) {
 				$this->markTestSkipped( 'Imagick lacks AVIF.' );
 			}
 		} else {
@@ -200,5 +208,31 @@ final class EncoderTest extends TestCase {
 			// Expected.
 		}
 		$this->assertSame( [], glob( $this->tmp( 'p.webp*' ) ) );
+	}
+
+	public function test_imagick_converts_embedded_profile_to_srgb(): void {
+		$e = $this->make( ImagickEncoder::class );
+		$e->encode( $this->fx( 'profiled.png' ), $this->tmp( 'profiled.webp' ), Format::Webp, 100, true );
+
+		$out = new \Imagick( $this->tmp( 'profiled.webp' ) );
+		$this->assertSame( [], $out->getImageProfiles( '*', false ) );
+		$px = $out->getImagePixelColor( 2, 2 )->getColor();
+		// Raw values would be (100,200,100); converted to sRGB the red clips near 0 and blue drops.
+		$this->assertLessThanOrEqual( 20, $px['r'] );
+		$this->assertEqualsWithDelta( 201, $px['g'], 10 );
+		$this->assertEqualsWithDelta( 92, $px['b'], 10 );
+	}
+
+	public function test_factory_routes_avif_to_gd_when_imagick_cannot(): void {
+		$this->make( ImagickEncoder::class );
+		$this->make( GdEncoder::class, Format::Avif );
+		$caps = new Capabilities( 'imagick', [ Format::Webp, Format::Avif ], [ 'webp' => 'imagick', 'avif' => 'gd' ] );
+		$e    = EncoderFactory::make( $caps );
+
+		$e->encode( $this->fx( 'photo.jpg' ), $this->tmp( 'routed.avif' ), Format::Avif, 60 );
+		$this->assertSame( 'image/avif', mime_content_type( $this->tmp( 'routed.avif' ) ) );
+		$e->encode( $this->fx( 'photo.jpg' ), $this->tmp( 'routed.webp' ), Format::Webp, 60 );
+		$this->assertSame( 'image/webp', mime_content_type( $this->tmp( 'routed.webp' ) ) );
+		$this->assertSame( [ 1200, 800 ], $e->dimensions( $this->fx( 'photo.jpg' ) ) );
 	}
 }

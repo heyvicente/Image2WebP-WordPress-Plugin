@@ -46,4 +46,26 @@ final class CapabilitiesTest extends TestCase {
 		$this->expectException( EncodeException::class );
 		EncoderFactory::make( new Capabilities( null, [] ) );
 	}
+
+	public function test_per_format_engines(): void {
+		$c = new Capabilities( 'imagick', [ Format::Webp, Format::Avif ], [ 'webp' => 'imagick', 'avif' => 'gd' ] );
+		$this->assertTrue( $c->supports( Format::Avif ) );
+		$this->assertSame( 'gd', $c->engineFor( Format::Avif ) );
+		$this->assertSame( 'imagick', $c->engineFor( Format::Webp ) );
+		$this->assertTrue( $c->canTune() );
+	}
+
+	public function test_engine_for_defaults_to_primary_engine(): void {
+		$c = new Capabilities( 'gd', [ Format::Webp ] );
+		$this->assertSame( 'gd', $c->engineFor( Format::Webp ) );
+		$this->assertNull( $c->engineFor( Format::Avif ) );
+	}
+
+	public function test_detect_uses_gd_for_avif_when_imagick_cannot_write_it(): void {
+		$c = Capabilities::detect();
+		if ( 'imagick' !== $c->engine || 'gd' !== $c->engineFor( Format::Avif ) ) {
+			$this->markTestSkipped( 'Needs Imagick without AVIF writing plus GD with AVIF.' );
+		}
+		$this->assertTrue( $c->supports( Format::Avif ) );
+	}
 }

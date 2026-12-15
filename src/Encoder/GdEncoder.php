@@ -11,7 +11,12 @@ namespace Image2WebP\Encoder;
 
 use Image2WebP\Format;
 
+/**
+ * GD cannot apply embedded ICC profiles, so non-sRGB images keep their raw pixel values.
+ */
 final class GdEncoder implements Encoder {
+
+	use EncoderSupport;
 
 	public function encode( string $source, string $dest, Format $format, int $quality, bool $lossless = false ): int {
 		return AtomicWriter::write(
@@ -35,7 +40,7 @@ final class GdEncoder implements Encoder {
 
 	public function luma( string $file, int $width ): array {
 		$img    = $this->load( $file );
-		$scaled = imagescale( $img, $width, max( 1, (int) round( imagesy( $img ) * $width / max( 1, imagesx( $img ) ) ) ), IMG_BILINEAR_FIXED );
+		$scaled = imagescale( $img, $width, self::scaledHeight( imagesx( $img ), imagesy( $img ), $width ), IMG_BILINEAR_FIXED );
 		if ( false === $scaled ) {
 			throw new EncodeException( 'GD could not resize the image.' );
 		}
@@ -51,18 +56,8 @@ final class GdEncoder implements Encoder {
 		return [ $pixels, $w, $h ];
 	}
 
-	public function dimensions( string $file ): array {
-		$size = @getimagesize( $file );
-		if ( false === $size ) {
-			throw new EncodeException( 'Could not read the image size.' );
-		}
-		return [ $size[0], $size[1] ];
-	}
-
 	private function load( string $file ): \GdImage {
-		if ( ! is_file( $file ) ) {
-			throw new EncodeException( 'The source image does not exist.' );
-		}
+		self::requireFile( $file );
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
 		$data = file_get_contents( $file );
 		$img  = false === $data ? false : @imagecreatefromstring( $data );
