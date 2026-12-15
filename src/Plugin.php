@@ -26,6 +26,7 @@ final class Plugin {
 
 		if ( [] === $problems ) {
 			Sizing\ExtraSizes::register();
+			self::register_queue();
 		}
 
 		if ( [] !== $problems ) {
@@ -35,6 +36,84 @@ final class Plugin {
 					self::render_problems( $problems );
 				}
 			);
+		}
+	}
+
+	/** Cron hook plus the upload, edit and AVIF-toggle hooks that feed the queue. */
+	private static function register_queue(): void {
+		add_action( Queue\Runner::HOOK, [ self::class, 'run_queue' ] );
+
+		add_filter(
+			'wp_generate_attachment_metadata',
+			static function ( $metadata, $id ) {
+				// Priority 20: core has already made every sub-size, so the metadata is complete.
+				$id = (int) $id;
+				if ( $id > 0 ) {
+					( new Queue\Queue() )->markPending( $id );
+					Queue\Runner::schedule( 0 );
+				}
+				return $metadata;
+			},
+			20,
+			2
+		);
+
+		add_filter(
+			'wp_update_attachment_metadata',
+			static function ( $data, $id ) {
+				if ( Sizing\ExtraSizes::$updating || ! is_array( $data ) ) {
+					return $data;
+				}
+				$id     = (int) $id;
+				$source = Conversion\Record::load( $id )->sourceFile;
+				$file   = basename( (string) ( $data['file'] ?? '' ) );
+				if ( null !== $source && '' !== $file && $file !== $source ) {
+					( new Queue\Queue() )->markPending( $id );
+					Queue\Runner::schedule( 0 );
+				}
+				return $data;
+			},
+			10,
+			2
+		);
+
+		$requeue = static function (): void {
+			( new Queue\Queue() )->requeueAll( false );
+			Queue\Runner::schedule( 0 );
+		};
+		add_action(
+			'update_option_' . Settings::AVIF,
+			static function ( $old, $new ) use ( $requeue ): void {
+				if ( ! $old && $new ) {
+					$requeue();
+				}
+			},
+			10,
+			2
+		);
+		add_action(
+			'add_option_' . Settings::AVIF,
+			static function ( $option, $value ) use ( $requeue ): void {
+				if ( $value ) {
+					$requeue();
+				}
+			},
+			10,
+			2
+		);
+	}
+
+	/** Cron callback: builds the production converter and works the queue. */
+	public static function run_queue(): void {
+		try {
+			$caps      = Capabilities::cached();
+			$encoder   = Encoder\EncoderFactory::make( $caps );
+			$tuner     = new Conversion\QualityTuner( $encoder, get_temp_dir() );
+			$converter = new Conversion\Converter( $encoder, $caps, $tuner, new Settings(), new Conversion\Stats() );
+			( new Queue\Runner( $converter, new Queue\LoadMonitor() ) )->run();
+		} catch ( \Throwable ) {
+			// Cron must never fatal; the next scheduled run tries again.
+			return;
 		}
 	}
 

@@ -1,0 +1,130 @@
+<?php
+/**
+ * Works through the queue: a time-boxed batch (normal) or one image per run (gentle).
+ *
+ * @package Image2WebP
+ */
+
+declare(strict_types=1);
+
+namespace Image2WebP\Queue;
+
+use Image2WebP\Conversion\Converter;
+use Image2WebP\Conversion\Record;
+use Image2WebP\Settings;
+
+class Runner {
+
+	public const HOOK       = 'i2w_run_queue';
+	public const GENTLE_GAP = 60;
+	public const BATCH      = 10;
+
+	private readonly Queue $queue;
+	private readonly Settings $settings;
+
+	public function __construct(
+		private readonly Converter $converter,
+		private readonly LoadMonitor $load
+	) {
+		$this->queue    = new Queue();
+		$this->settings = new Settings();
+	}
+
+	/** @return array{converted:int, remaining:int} */
+	public function run(): array {
+		if ( $this->settings->paused() ) {
+			return [
+				'converted' => 0,
+				'remaining' => $this->queue->remaining(),
+			];
+		}
+
+		$lock = new Lock();
+		if ( ! $lock->acquire() ) {
+			// Someone else is working. Make sure a later run exists in case that runner died.
+			self::schedule( self::GENTLE_GAP );
+			return [
+				'converted' => 0,
+				'remaining' => $this->queue->remaining(),
+			];
+		}
+
+		$gentle    = 'gentle' === $this->settings->mode();
+		$converted = 0;
+		$tried     = 0;
+		try {
+			if ( $gentle && $this->load->isBusy() ) {
+				$remaining = $this->queue->remaining();
+				$this->reschedule( $remaining > 0, self::GENTLE_GAP );
+				return [
+					'converted' => 0,
+					'remaining' => $remaining,
+				];
+			}
+
+			$start = microtime( true );
+			$limit = $gentle ? 1 : PHP_INT_MAX;
+			$seen  = [];
+			do {
+				$ids = array_values( array_diff( $this->queue->next( self::BATCH + count( $seen ) ), $seen ) );
+				$ids = array_slice( $ids, 0, self::BATCH );
+				if ( [] === $ids ) {
+					break;
+				}
+				foreach ( $ids as $id ) {
+					$seen[] = $id;
+					++$tried;
+					try {
+						if ( 'done' === $this->converter->convert( $id )->state ) {
+							++$converted;
+						}
+					} catch ( \Throwable ) {
+						// The Converter records failures itself; one image must never stop the batch.
+						continue;
+					}
+					if ( $tried >= $limit || microtime( true ) - $start >= $this->budgetSeconds() ) {
+						break 2;
+					}
+				}
+			} while ( true );
+		} finally {
+			$lock->release();
+		}
+
+		$remaining = $this->queue->remaining();
+		$this->reschedule( $remaining > 0, $gentle ? self::GENTLE_GAP : 0 );
+		if ( $tried > 0 ) {
+			do_action( 'i2w_batch_done', $converted, $remaining );
+		}
+		return [
+			'converted' => $converted,
+			'remaining' => $remaining,
+		];
+	}
+
+	/** Queues one run (never duplicates) and, when it is due now, pokes cron to start it. */
+	public static function schedule( int $delay = 0 ): void {
+		if ( false === wp_next_scheduled( self::HOOK ) ) {
+			wp_schedule_single_event( time() + max( 0, $delay ), self::HOOK );
+		}
+		if ( 0 === $delay ) {
+			spawn_cron();
+		}
+	}
+
+	/** About half of max_execution_time, never more than 20 seconds. */
+	public function budgetSeconds(): int {
+		$max = (int) ini_get( 'max_execution_time' );
+		if ( $max <= 0 ) {
+			return 20;
+		}
+		return min( 20, max( 1, intdiv( $max, 2 ) ) );
+	}
+
+	private function reschedule( bool $more, int $delay ): void {
+		wp_clear_scheduled_hook( self::HOOK );
+		if ( $more ) {
+			self::schedule( $delay );
+		}
+	}
+}
