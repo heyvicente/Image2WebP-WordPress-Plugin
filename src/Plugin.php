@@ -27,6 +27,8 @@ final class Plugin {
 		if ( [] === $problems ) {
 			Sizing\ExtraSizes::register();
 			self::register_queue();
+			// Last, so every theme and plugin has finished printing into the buffer's reach.
+			add_action( 'template_redirect', array( self::class, 'start_output_buffer' ), PHP_INT_MAX );
 		}
 
 		if ( [] !== $problems ) {
@@ -120,6 +122,31 @@ final class Plugin {
 			10,
 			2
 		);
+	}
+
+	/** Starts the page buffer on real front-end HTML requests; the pipeline is only built then. */
+	public static function start_output_buffer(): void {
+		try {
+			if ( Delivery\OutputBuffer::shouldBuffer() ) {
+				Delivery\OutputBuffer::start( self::build_pipeline() );
+			}
+		} catch ( \Throwable ) {
+			return; // A visitor always gets the page.
+		}
+	}
+
+	/** The visitor-side pipeline. No database queries: only the cached uploads location is read. */
+	public static function build_pipeline(): Delivery\Pipeline {
+		$uploads  = wp_get_upload_dir();
+		$resolver = new Delivery\SiblingResolver( (string) $uploads['baseurl'], (string) $uploads['basedir'] );
+		$rewriter = new Delivery\UrlRewriter(
+			$resolver,
+			(string) $uploads['baseurl'],
+			static fn( string $url ): bool => (bool) apply_filters( 'i2w_skip_url', false, $url )
+		);
+		$pipeline = new Delivery\Pipeline( new Delivery\Exclusions() );
+		$pipeline->add( new Delivery\WebpStage( $rewriter ), 30 );
+		return $pipeline;
 	}
 
 	/** Cron callback: builds the production converter and works the queue. */
