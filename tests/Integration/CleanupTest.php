@@ -1,0 +1,289 @@
+<?php
+declare(strict_types=1);
+
+namespace Image2WebP\Tests\Integration;
+
+use Image2WebP\Admin\Notices;
+use Image2WebP\Cleanup;
+use Image2WebP\Conversion\Record;
+use Image2WebP\Delivery\CachePurger;
+use Image2WebP\Queue\Queue;
+use Image2WebP\Queue\Runner;
+use Image2WebP\Sizing\ExtraSizes;
+use WP_UnitTestCase;
+
+final class CleanupTest extends WP_UnitTestCase {
+
+	private string $work;
+
+	/** @var list<int> */
+	private array $uploaded = [];
+
+	public function set_up(): void {
+		parent::set_up();
+		add_filter( 'pre_http_request', '__return_true' );
+		$this->work = sys_get_temp_dir() . '/i2w-cleanup-' . bin2hex( random_bytes( 4 ) );
+		mkdir( $this->work );
+		ExtraSizes::$updating = false;
+	}
+
+	public function tear_down(): void {
+		remove_image_size( 'theme-450' );
+		foreach ( $this->uploaded as $id ) {
+			$dir = dirname( (string) get_attached_file( $id ) );
+			foreach ( glob( $dir . '/*.{webp,avif}', GLOB_BRACE ) ?: [] as $f ) {
+				unlink( $f );
+			}
+			wp_delete_attachment( $id, true );
+		}
+		foreach ( glob( $this->work . '/*' ) ?: [] as $f ) {
+			unlink( $f );
+		}
+		rmdir( $this->work );
+		$this->rmtree( wp_get_upload_dir()['basedir'] . '/image2webp' );
+		parent::tear_down();
+	}
+
+	private function rmtree( string $dir ): void {
+		if ( ! is_dir( $dir ) ) {
+			return;
+		}
+		foreach ( scandir( $dir ) ?: [] as $entry ) {
+			if ( '.' === $entry || '..' === $entry ) {
+				continue;
+			}
+			$path = $dir . '/' . $entry;
+			is_dir( $path ) && ! is_link( $path ) ? $this->rmtree( $path ) : unlink( $path );
+		}
+		rmdir( $dir );
+	}
+
+	/** Uploads a 1600x1200 JPEG; core makes every registered size, the i2w-* ones included. */
+	private function upload( string $name = 'photo' ): int {
+		$path = $this->work . '/' . $name . '.jpg';
+		$im   = imagecreatetruecolor( 1600, 1200 );
+		imagefilledrectangle( $im, 0, 0, 800, 1200, imagecolorallocate( $im, 200, 40, 40 ) );
+		imagejpeg( $im, $path, 80 );
+		$id               = self::factory()->attachment->create_upload_object( $path );
+		$this->uploaded[] = $id;
+		return $id;
+	}
+
+	/**
+	 * Writes a WebP sibling for the original and every size, and records them, as a conversion would.
+	 *
+	 * @return string The attachment's folder.
+	 */
+	private function convert( int $id ): string {
+		$dir   = dirname( (string) get_attached_file( $id ) );
+		$meta  = wp_get_attachment_metadata( $id );
+		$names = [ basename( (string) $meta['file'] ) ];
+		foreach ( (array) $meta['sizes'] as $size ) {
+			$names[] = (string) $size['file'];
+		}
+		$r             = Record::load( $id );
+		$r->state      = 'done';
+		$r->sourceFile = basename( (string) $meta['file'] );
+		foreach ( array_unique( $names ) as $file ) {
+			file_put_contents( $dir . '/' . $file . '.webp', 'webp' );
+			$r->files[ $file ] = [
+				'webp' => [
+					'state'        => 'converted',
+					'bytes'        => 4,
+					'source_bytes' => 10,
+				],
+			];
+		}
+		$r->save();
+		return $dir;
+	}
+
+	public function test_cleanup_deletes_only_our_files(): void {
+		$id   = $this->upload();
+		$dir  = $this->convert( $id );
+		$file = basename( (string) get_attached_file( $id ) );
+		file_put_contents( $dir . '/' . $file . '.avif', 'another plugin' ); // Not in our record.
+		$thumb = $dir . '/' . wp_get_attachment_metadata( $id )['sizes']['thumbnail']['file'];
+
+		$this->assertTrue( Cleanup::run( PHP_INT_MAX ) );
+
+		$this->assertFileDoesNotExist( $dir . '/' . $file . '.webp' );
+		$this->assertFileDoesNotExist( $thumb . '.webp' );
+		$this->assertFileExists( $dir . '/' . $file . '.avif', 'Not ours.' );
+		$this->assertFileExists( $dir . '/' . $file, 'The original.' );
+		$this->assertFileExists( $thumb, 'A core size.' );
+	}
+
+	public function test_cleanup_never_deletes_outside_uploads(): void {
+		$id      = $this->upload();
+		$outside = $this->work . '/outside.jpg';
+		file_put_contents( $outside . '.webp', 'keep' );
+		$r                                   = Record::load( $id );
+		$r->files['../../../../../../../../' . ltrim( $outside, '/' ) ] = [ 'webp' => [ 'state' => 'converted', 'bytes' => 1, 'source_bytes' => 1 ] ];
+		$r->save();
+
+		$this->assertTrue( Cleanup::run( PHP_INT_MAX ) );
+
+		$this->assertFileExists( $outside . '.webp' );
+		unlink( $outside . '.webp' );
+	}
+
+	public function test_cleanup_removes_extra_sizes_from_metadata(): void {
+		$id    = $this->upload();
+		$dir   = $this->convert( $id );
+		$sizes = wp_get_attachment_metadata( $id )['sizes'];
+		$this->assertArrayHasKey( 'i2w-640', $sizes );
+		$extra = $dir . '/' . $sizes['i2w-640']['file'];
+		$this->assertFileExists( $extra );
+
+		Cleanup::run( PHP_INT_MAX );
+
+		$after = wp_get_attachment_metadata( $id )['sizes'];
+		foreach ( array_keys( ExtraSizes::SIZES ) as $name ) {
+			$this->assertArrayNotHasKey( $name, $after );
+		}
+		$this->assertArrayHasKey( 'medium', $after );
+		$this->assertFileDoesNotExist( $extra );
+		$this->assertFileDoesNotExist( $extra . '.webp' );
+		$this->assertFileExists( $dir . '/' . $after['medium']['file'] );
+	}
+
+	public function test_cleanup_removes_extra_sizes_of_never_converted_image(): void {
+		$id    = $this->upload();
+		$dir   = dirname( (string) get_attached_file( $id ) );
+		$extra = $dir . '/' . wp_get_attachment_metadata( $id )['sizes']['i2w-450']['file'];
+		delete_post_meta( $id, Record::STATE_META );
+		delete_post_meta( $id, Queue::UPLOADING_SINCE );
+
+		$this->assertTrue( Cleanup::run( PHP_INT_MAX ) );
+
+		$this->assertArrayNotHasKey( 'i2w-450', wp_get_attachment_metadata( $id )['sizes'] );
+		$this->assertFileDoesNotExist( $extra );
+	}
+
+	public function test_cleanup_keeps_size_file_shared_with_other_size(): void {
+		add_image_size( 'theme-450', 450, 0, false ); // Same pixels as i2w-450, so core writes one file for both.
+		$id    = $this->upload();
+		$dir   = $this->convert( $id );
+		$sizes = wp_get_attachment_metadata( $id )['sizes'];
+		$this->assertSame( $sizes['theme-450']['file'], $sizes['i2w-450']['file'] );
+		$shared = $dir . '/' . $sizes['i2w-450']['file'];
+
+		Cleanup::run( PHP_INT_MAX );
+
+		$after = wp_get_attachment_metadata( $id )['sizes'];
+		$this->assertArrayNotHasKey( 'i2w-450', $after );
+		$this->assertArrayHasKey( 'theme-450', $after );
+		$this->assertFileExists( $shared );
+		$this->assertFileDoesNotExist( $dir . '/' . $sizes['i2w-640']['file'] );
+	}
+
+	public function test_cleanup_removes_meta_options_shadow_dir(): void {
+		$id = $this->upload();
+		$this->convert( $id );
+		$pending = $this->upload( 'waiting' ); // Only has the "uploading" state meta.
+		update_post_meta( $pending, Queue::UPLOADING_SINCE, (string) time() );
+		foreach ( Cleanup::OPTIONS as $option ) {
+			update_option( $option, '1' );
+		}
+		set_transient( 'i2w_probe', 'x' );
+		$user = self::factory()->user->create();
+		update_user_meta( $user, Notices::DISMISSED_META, [ 'x' ] );
+		$shadow = wp_get_upload_dir()['basedir'] . '/image2webp/css';
+		wp_mkdir_p( $shadow . '/sub' );
+		file_put_contents( $shadow . '/a.css', 'a' );
+		file_put_contents( $shadow . '/sub/b.css', 'b' );
+		wp_schedule_single_event( time() + 100, Runner::HOOK );
+		wp_schedule_single_event( time() + 100, CachePurger::EVENT );
+
+		$this->assertTrue( Cleanup::run( PHP_INT_MAX ) );
+
+		global $wpdb;
+		$this->assertSame( '0', $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->postmeta} WHERE meta_key LIKE '\\_i2w%'" ) );
+		foreach ( Cleanup::OPTIONS as $option ) {
+			wp_cache_delete( $option, 'options' );
+			$this->assertFalse( get_option( $option ), $option );
+		}
+		foreach ( [ 'i2w_mode', 'i2w_avif', 'i2w_paused', 'i2w_stats', 'i2w_generation', 'i2w_last_purge', 'i2w_lock', 'i2w_capabilities' ] as $option ) {
+			$this->assertContains( $option, Cleanup::OPTIONS );
+		}
+		$this->assertSame( '0', $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->options} WHERE option_name LIKE '%i2w\\_%'" ) );
+		$this->assertSame( [], get_user_meta( $user, Notices::DISMISSED_META ) );
+		$this->assertDirectoryDoesNotExist( wp_get_upload_dir()['basedir'] . '/image2webp' );
+		$this->assertFalse( wp_next_scheduled( Runner::HOOK ) );
+		$this->assertFalse( wp_next_scheduled( CachePurger::EVENT ) );
+	}
+
+	public function test_cleanup_does_not_follow_symlink_out_of_shadow_dir(): void {
+		$base = wp_get_upload_dir()['basedir'] . '/image2webp';
+		wp_mkdir_p( $base . '/css' );
+		file_put_contents( $this->work . '/precious.css', 'keep' );
+		symlink( $this->work, $base . '/css/link' );
+
+		$this->assertTrue( Cleanup::run( PHP_INT_MAX ) );
+
+		$this->assertDirectoryDoesNotExist( $base );
+		$this->assertFileExists( $this->work . '/precious.css' );
+	}
+
+	public function test_cleanup_resumable_with_budget(): void {
+		$a   = $this->upload( 'a' );
+		$b   = $this->upload( 'b' );
+		$dir = $this->convert( $a );
+		$this->convert( $b );
+		update_option( 'i2w_stats', [ 'converted' => 2 ] );
+
+		$this->assertFalse( Cleanup::run( 0 ) );
+		$left = array_filter( [ $a, $b ], static fn( $id ) => '' !== get_post_meta( $id, Record::META, true ) );
+		$this->assertCount( 1, $left, 'One image cleaned, one left.' );
+		$this->assertNotFalse( get_option( 'i2w_stats' ), 'Options go only after every image.' );
+		$this->assertSame( 1, Cleanup::remaining() );
+
+		while ( ! Cleanup::run( 0 ) ) {
+			// Each run makes progress; this loop ends.
+		}
+
+		$this->assertSame( 0, Cleanup::remaining() );
+		$this->assertFalse( get_option( 'i2w_stats' ) );
+		$this->assertSame( [], glob( $dir . '/*.webp' ) );
+	}
+
+	/**
+	 * @group ms-required
+	 */
+	public function test_uninstall_multisite_cleans_every_site(): void {
+		if ( ! is_multisite() ) {
+			$this->markTestSkipped( 'Needs multisite: WP_TESTS_MULTISITE=1.' );
+		}
+		$sites = [ get_current_blog_id(), self::factory()->blog->create() ];
+		$dirs  = [];
+		foreach ( $sites as $site ) {
+			switch_to_blog( $site );
+			$id = $this->upload( 'site' . $site );
+			$this->convert( $id );
+			$dirs[ $site ] = dirname( (string) get_attached_file( $id ) ) . '/site' . $site . '.jpg';
+			update_option( 'i2w_mode', 'gentle' );
+			restore_current_blog();
+		}
+		set_site_transient( 'i2w_probe', 1 );
+
+		if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
+			define( 'WP_UNINSTALL_PLUGIN', 'image2webp/image2webp.php' );
+		}
+		require dirname( __DIR__, 2 ) . '/uninstall.php';
+
+		foreach ( $sites as $site ) {
+			switch_to_blog( $site );
+			wp_cache_delete( 'i2w_mode', 'options' );
+			$this->assertFalse( get_option( 'i2w_mode' ), 'Site ' . $site );
+			$this->assertFileDoesNotExist( $dirs[ $site ] . '.webp' );
+			$this->assertFileExists( $dirs[ $site ] );
+			foreach ( get_posts( [ 'post_type' => 'attachment', 'post_status' => 'any', 'fields' => 'ids', 'numberposts' => -1 ] ) as $att ) {
+				wp_delete_attachment( (int) $att, true );
+			}
+			restore_current_blog();
+		}
+		$this->uploaded = [];
+		$this->assertFalse( get_site_transient( 'i2w_probe' ) );
+	}
+}

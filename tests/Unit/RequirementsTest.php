@@ -30,4 +30,14 @@ final class RequirementsTest extends TestCase {
 		$src = file_get_contents( dirname( __DIR__, 2 ) . '/image2webp.php' );
 		$this->assertDoesNotMatchRegularExpression( '/\b(enum|readonly|match)\b|\?->|#\[|fn\s*\(/', $src );
 	}
+
+	public function test_uninstall_file_parses_on_old_php_and_bails_before_src(): void {
+		$src = (string) file_get_contents( dirname( __DIR__, 2 ) . '/uninstall.php' );
+		$this->assertDoesNotMatchRegularExpression( '/\b(enum|readonly|match)\b|\?->|#\[|fn\s*\(|::class\b|\[\s*\]|\?\?/', $src );
+		$gate    = strpos( $src, "version_compare( PHP_VERSION, '8.5.12', '<' )" );
+		$require = strpos( $src, "require_once __DIR__ . '/src/autoload.php'" );
+		$this->assertNotFalse( $gate );
+		$this->assertNotFalse( $require );
+		$this->assertLessThan( $require, $gate, 'The PHP check comes before src/ is loaded.' );
+	}
 }

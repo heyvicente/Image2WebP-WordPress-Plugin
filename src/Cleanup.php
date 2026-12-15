@@ -1,0 +1,248 @@
+<?php
+/**
+ * Removes everything the plugin made on this site: copies, extra sizes, the shadow folder, meta, options, events.
+ *
+ * Originals and WordPress's own size files are never touched. Resumable: each call works for about the
+ * budget, an image's `_i2w` record is deleted last (so an interrupted image is picked up again), and the
+ * site-wide data goes only after every image is done.
+ *
+ * @package Image2WebP
+ */
+
+declare(strict_types=1);
+
+namespace Image2WebP;
+
+use Image2WebP\Admin\Notices;
+use Image2WebP\Conversion\Record;
+use Image2WebP\Delivery\CachePurger;
+use Image2WebP\Queue\Queue;
+use Image2WebP\Queue\Runner;
+use Image2WebP\Sizing\ExtraSizes;
+
+final class Cleanup {
+
+	/** Every option the plugin writes. */
+	public const OPTIONS = [
+		'i2w_mode',
+		'i2w_avif',
+		'i2w_paused',
+		'i2w_stats',
+		'i2w_generation',
+		'i2w_last_purge',
+		'i2w_lock',
+		'i2w_capabilities',
+		self::CURSOR,
+	];
+
+	/** Last attachment ID scanned for extra sizes on images without a record (resume point). */
+	public const CURSOR = 'i2w_cleanup_cursor';
+
+	/** Folder under uploads holding the stylesheet shadow copies. */
+	public const DIR = 'image2webp';
+
+	private const BATCH = 200;
+
+	/** Size-name prefix of the plugin's extra sizes, as a serialized array key ("i2w-450" => array). */
+	private const SIZE_LIKE = '%:"i2w-%";a:%';
+
+	/**
+	 * @param int $budgetSeconds Seconds to work; at least one image is handled per call.
+	 * @return bool True when everything is gone.
+	 */
+	public static function run( int $budgetSeconds ): bool {
+		$start = microtime( true );
+		$out   = static fn(): bool => microtime( true ) - $start >= $budgetSeconds;
+
+		wp_clear_scheduled_hook( Runner::HOOK );
+		wp_clear_scheduled_hook( CachePurger::EVENT );
+
+		$base = self::basedir();
+
+		// Images with a record: their copies, extra sizes, then the record.
+		$seen = [];
+		do {
+			$ids = array_values( array_diff( self::recorded( self::BATCH + count( $seen ) ), $seen ) );
+			$ids = array_slice( $ids, 0, self::BATCH );
+			foreach ( $ids as $id ) {
+				$seen[] = $id; // A record that will not go away must not loop forever; finishRest() deletes it.
+				self::cleanAttachment( $id, $base );
+				if ( $out() ) {
+					return [] === self::recorded( 1 ) && self::finishRest( $start, $budgetSeconds, $base );
+				}
+			}
+		} while ( [] !== $ids );
+
+		return self::finishRest( $start, $budgetSeconds, $base );
+	}
+
+	/** Images that still have a record to clean up. */
+	public static function remaining(): int {
+		global $wpdb;
+		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(DISTINCT post_id) FROM {$wpdb->postmeta} WHERE meta_key = %s", Record::META ) );
+	}
+
+	/** Extra sizes on images without a record (e.g. never converted), then the site-wide data. */
+	private static function finishRest( float $start, int $budgetSeconds, ?string $base ): bool {
+		global $wpdb;
+
+		$like = self::SIZE_LIKE;
+		do {
+			$cursor = (int) get_option( self::CURSOR, 0 );
+			$ids    = array_map(
+				'intval',
+				(array) $wpdb->get_col(
+					$wpdb->prepare(
+						"SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = '_wp_attachment_metadata' AND post_id > %d AND meta_value LIKE %s ORDER BY post_id ASC LIMIT %d",
+						$cursor,
+						$like,
+						self::BATCH
+					)
+				)
+			);
+			foreach ( $ids as $id ) {
+				self::cleanAttachment( $id, $base );
+				update_option( self::CURSOR, $id, false );
+				if ( microtime( true ) - $start >= $budgetSeconds ) {
+					return false;
+				}
+			}
+		} while ( [] !== $ids );
+
+		foreach ( [ Record::STATE_META, Queue::UPLOADING_SINCE, Record::META ] as $key ) {
+			delete_metadata( 'post', 0, $key, '', true );
+		}
+		delete_metadata( 'user', 0, Notices::DISMISSED_META, '', true );
+
+		if ( null !== $base ) {
+			self::removeTree( $base . '/' . self::DIR, $base );
+		}
+
+		foreach ( self::OPTIONS as $option ) {
+			delete_option( $option );
+		}
+		foreach ( [ '_transient_i2w_', '_transient_timeout_i2w_', '_site_transient_i2w_', '_site_transient_timeout_i2w_' ] as $prefix ) {
+			$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s", $wpdb->esc_like( $prefix ) . '%' ) );
+		}
+		wp_cache_delete( 'alloptions', 'options' );
+		wp_cache_delete( 'notoptions', 'options' );
+
+		wp_clear_scheduled_hook( Runner::HOOK );
+		wp_clear_scheduled_hook( CachePurger::EVENT );
+		return true;
+	}
+
+	/** @return list<int> */
+	private static function recorded( int $limit = self::BATCH ): array {
+		global $wpdb;
+		return array_map(
+			'intval',
+			(array) $wpdb->get_col(
+				$wpdb->prepare( "SELECT DISTINCT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s ORDER BY post_id ASC LIMIT %d", Record::META, $limit )
+			)
+		);
+	}
+
+	/** Deletes one image's recorded copies and extra sizes, then its meta (the record last). */
+	private static function cleanAttachment( int $id, ?string $base ): void {
+		$meta = wp_get_attachment_metadata( $id, true );
+		$meta = is_array( $meta ) ? $meta : [];
+		$file = get_attached_file( $id, true );
+		$dir  = is_string( $file ) && '' !== $file ? dirname( $file ) : null;
+
+		if ( null !== $base && null !== $dir ) {
+			$sizes = is_array( $meta['sizes'] ?? null ) ? $meta['sizes'] : [];
+
+			// Files that belong to WordPress: the original, the scaled copy and every size that is not ours.
+			$protected = [ basename( (string) $file ) ];
+			foreach ( [ $meta['file'] ?? '', $meta['original_image'] ?? '' ] as $name ) {
+				if ( is_string( $name ) && '' !== $name ) {
+					$protected[] = basename( $name );
+				}
+			}
+			foreach ( $sizes as $name => $size ) {
+				if ( ! self::isExtra( (string) $name ) && is_array( $size ) && isset( $size['file'] ) ) {
+					$protected[] = basename( (string) $size['file'] );
+				}
+			}
+
+			foreach ( Record::load( $id )->ourFiles( $dir ) as $path ) {
+				if ( ! in_array( basename( $path ), $protected, true ) ) {
+					self::deleteFile( $path, $base );
+				}
+			}
+
+			$changed = false;
+			foreach ( $sizes as $name => $size ) {
+				if ( ! self::isExtra( (string) $name ) ) {
+					continue;
+				}
+				$sizeFile = is_array( $size ) ? basename( (string) ( $size['file'] ?? '' ) ) : '';
+				if ( '' !== $sizeFile && ! in_array( $sizeFile, $protected, true ) ) {
+					self::deleteFile( $dir . '/' . $sizeFile, $base );
+				}
+				unset( $meta['sizes'][ $name ] );
+				$changed = true;
+			}
+			if ( $changed ) {
+				$was                  = ExtraSizes::$updating;
+				ExtraSizes::$updating = true; // Our own write: the plugin must not requeue the image.
+				try {
+					wp_update_attachment_metadata( $id, $meta );
+				} finally {
+					ExtraSizes::$updating = $was;
+				}
+			}
+		}
+
+		delete_post_meta( $id, Record::STATE_META );
+		delete_post_meta( $id, Queue::UPLOADING_SINCE );
+		delete_post_meta( $id, Record::META );
+	}
+
+	private static function isExtra( string $name ): bool {
+		return isset( ExtraSizes::SIZES[ $name ] );
+	}
+
+	/** Real path of the uploads folder, or null when it cannot be resolved (then no file is deleted). */
+	private static function basedir(): ?string {
+		$uploads = wp_get_upload_dir();
+		$real    = realpath( (string) $uploads['basedir'] );
+		return false === $real ? null : rtrim( $real, '/\\' );
+	}
+
+	/** Deletes a regular file only when it really lives inside the uploads folder. */
+	private static function deleteFile( string $path, string $base ): void {
+		if ( is_link( $path ) || ! is_file( $path ) ) {
+			return;
+		}
+		$real = realpath( $path );
+		if ( false !== $real && str_starts_with( $real, $base . DIRECTORY_SEPARATOR ) ) {
+			wp_delete_file( $real );
+		}
+	}
+
+	/** Recursive delete of our own folder. Symlinks are removed as links, never followed. */
+	private static function removeTree( string $dir, string $base ): void {
+		if ( is_link( $dir ) ) {
+			unlink( $dir ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink -- removes the link itself.
+			return;
+		}
+		$real = realpath( $dir );
+		if ( false === $real || ! is_dir( $real ) || ! str_starts_with( $real, $base . DIRECTORY_SEPARATOR ) ) {
+			return;
+		}
+		foreach ( scandir( $real ) ?: [] as $entry ) {
+			if ( '.' === $entry || '..' === $entry ) {
+				continue;
+			}
+			$path = $real . '/' . $entry;
+			if ( is_dir( $path ) && ! is_link( $path ) ) {
+				self::removeTree( $path, $base );
+			} else {
+				unlink( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink -- a plain file or a link, never its target.
+			}
+		}
+		rmdir( $real ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rmdir -- WP_Filesystem is not available in cron or uninstall.
+	}
+}

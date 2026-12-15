@@ -29,3 +29,8 @@ define( 'WP_TESTS_TITLE', 'Test Blog' );
 
 define( 'WP_PHP_BINARY', 'php' );
 define( 'WPLANG', '' );
+
+// `WP_TESTS_MULTISITE=1 composer test:integration -- --group ms-required` runs the multisite tests.
+if ( getenv( 'WP_TESTS_MULTISITE' ) ) {
+	define( 'WP_TESTS_MULTISITE', true );
+}

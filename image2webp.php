@@ -60,4 +60,7 @@ function i2w_requirements_notice() {
 
 require_once I2W_DIR . 'src/autoload.php';
 
+register_activation_hook( __FILE__, array( 'Image2WebP\\Lifecycle', 'activate' ) );
+register_deactivation_hook( __FILE__, array( 'Image2WebP\\Lifecycle', 'deactivate' ) );
+
 add_action( 'plugins_loaded', array( 'Image2WebP\\Plugin', 'boot' ) );

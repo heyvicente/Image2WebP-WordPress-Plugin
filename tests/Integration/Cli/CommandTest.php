@@ -331,4 +331,48 @@ final class CommandTest extends WP_UnitTestCase {
 
 		$this->assertSame( [ 'pending' ], $this->states() );
 	}
+
+	public function test_cleanup_removes_copies_and_data(): void {
+		$id = $this->upload();
+		$this->command()->convert( [], [] );
+		$webp = (string) get_attached_file( $id ) . '.webp';
+		$this->assertFileExists( $webp );
+		update_option( Settings::MODE, 'gentle' );
+		wp_schedule_single_event( time() + 100, Runner::HOOK );
+		WP_CLI::reset();
+
+		$this->command()->cleanup( [], [] );
+
+		$this->assertNotEmpty( WP_CLI::$confirmed );
+		$this->assertFileDoesNotExist( $webp );
+		$this->assertFileExists( (string) get_attached_file( $id ) );
+		$this->assertSame( '', get_post_meta( $id, Record::META, true ) );
+		$this->assertFalse( get_option( Settings::MODE ) );
+		$this->assertFalse( wp_next_scheduled( Runner::HOOK ) );
+		$this->assertStringContainsString( '1 image', implode( "\n", WP_CLI::texts( 'success' ) ) );
+	}
+
+	public function test_cleanup_declined_changes_nothing(): void {
+		$id = $this->upload();
+		$this->command()->convert( [], [] );
+		WP_CLI::$confirm = false;
+
+		try {
+			$this->command()->cleanup( [], [] );
+			$this->fail( 'Expected exception.' );
+		} catch ( \RuntimeException ) {
+			$this->assertFileExists( (string) get_attached_file( $id ) . '.webp' );
+			$this->assertSame( 'done', Record::load( $id )->state );
+		}
+	}
+
+	public function test_cleanup_yes_skips_prompt(): void {
+		$id = $this->upload();
+		$this->command()->convert( [], [] );
+		WP_CLI::$confirm = false;
+
+		$this->command()->cleanup( [], [ 'yes' => true ] );
+
+		$this->assertFileDoesNotExist( (string) get_attached_file( $id ) . '.webp' );
+	}
 }

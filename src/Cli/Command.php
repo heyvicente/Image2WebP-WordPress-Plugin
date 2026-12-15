@@ -1,6 +1,6 @@
 <?php
 /**
- * WP-CLI: wp image2webp convert | status | reset.
+ * WP-CLI: wp image2webp convert | status | reset | cleanup.
  *
  * @package Image2WebP
  */
@@ -9,8 +9,10 @@ declare(strict_types=1);
 
 namespace Image2WebP\Cli;
 
+use Image2WebP\Cleanup;
 use Image2WebP\Conversion\Record;
 use Image2WebP\Conversion\Stats;
+use Image2WebP\Delivery\CachePurger;
 use Image2WebP\Encoder\Capabilities;
 use Image2WebP\Format;
 use Image2WebP\Plugin;
@@ -28,6 +30,9 @@ final class Command {
 
 	/** In gentle mode, how many "server busy" checks to sit through before converting anyway. */
 	private const MAX_BUSY_CHECKS = 5;
+
+	/** Seconds per cleanup step, so progress shows on big libraries. */
+	private const CLEANUP_BUDGET = 10;
 
 	private ?Runner $runner;
 	private ?LoadMonitor $load;
@@ -241,6 +246,40 @@ final class Command {
 		WP_CLI::confirm( 'Convert every image again from scratch?', $assoc_args );
 		$count = ( new Queue() )->requeueAll( true );
 		WP_CLI::success( sprintf( '%d image%s will be converted again. Run `wp image2webp convert --all` to do it now.', $count, 1 === $count ? '' : 's' ) );
+	}
+
+	/**
+	 * Deletes everything the plugin made: WebP and AVIF copies, extra sizes, the uploads/image2webp folder,
+	 * and all its settings, records and scheduled runs. Originals and WordPress's own sizes are never touched.
+	 *
+	 * The plugin stays active; deactivate it afterwards if you do not want new uploads converted again.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--yes]
+	 * : Do not ask for confirmation.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     $ wp image2webp cleanup --yes
+	 *
+	 * @param list<string>          $args       Positional arguments (none).
+	 * @param array<string, mixed>  $assoc_args Flags.
+	 */
+	public function cleanup( $args, $assoc_args ): void {
+		unset( $args );
+		WP_CLI::confirm( 'Delete every WebP and AVIF copy and all Image2WebP data? Originals are kept.', $assoc_args );
+
+		// Stop the background job first, so it does not make new copies while we delete.
+		wp_clear_scheduled_hook( Runner::HOOK );
+		wp_clear_scheduled_hook( CachePurger::EVENT );
+
+		$total = Cleanup::remaining();
+		while ( ! Cleanup::run( self::CLEANUP_BUDGET ) ) {
+			$left = Cleanup::remaining();
+			WP_CLI::log( sprintf( 'Cleaned %d of %d images.', $total - $left, $total ) );
+		}
+		WP_CLI::success( sprintf( 'Removed the copies of %d image%s and all Image2WebP data.', $total, 1 === $total ? '' : 's' ) );
 	}
 
 	/**
