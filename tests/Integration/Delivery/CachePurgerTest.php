@@ -26,15 +26,6 @@ final class CachePurgerTest extends WP_UnitTestCase {
 		parent::tear_down();
 	}
 
-	private function define_stubs(): void {
-		if ( ! function_exists( 'rocket_clean_domain' ) ) {
-			eval( 'function rocket_clean_domain() { $GLOBALS["i2w_purge_calls"][] = "rocket"; }
-				function w3tc_flush_all() { $GLOBALS["i2w_purge_calls"][] = "w3tc"; throw new \RuntimeException("broken"); }
-				function wp_cache_clear_cache() { $GLOBALS["i2w_purge_calls"][] = "wpsc"; }
-				function sg_cachepress_purge_cache() { $GLOBALS["i2w_purge_calls"][] = "sg"; }' ); // phpcs:ignore Squiz.PHP.Eval
-		}
-	}
-
 	public function test_throttled_within_ten_minutes(): void {
 		update_option( CachePurger::OPTION, time() - 100, false );
 		$this->assertFalse( CachePurger::maybePurge( false ) );
@@ -68,13 +59,22 @@ final class CachePurgerTest extends WP_UnitTestCase {
 		$this->assertArrayHasKey( Generation::OPTION, $all );
 	}
 
-	public function test_calls_known_cache_plugins_and_survives_a_broken_one(): void {
-		$this->define_stubs();
-		$spy = 0;
-		add_action(
-			'litespeed_purge_all',
-			static function () use ( &$spy ): void {
-				++$spy;
+	public function test_every_purger_runs_and_a_broken_one_does_not_stop_the_others(): void {
+		$ran = [];
+		add_filter(
+			'i2w_cache_purgers',
+			static function () use ( &$ran ): array {
+				return [
+					'a' => static function () use ( &$ran ): void {
+						$ran[] = 'a';
+					},
+					'b' => static function (): void {
+						throw new \RuntimeException( 'broken' );
+					},
+					'c' => static function () use ( &$ran ): void {
+						$ran[] = 'c';
+					},
+				];
 			}
 		);
 		$done = 0;
@@ -84,16 +84,39 @@ final class CachePurgerTest extends WP_UnitTestCase {
 				++$done;
 			}
 		);
-		CachePurger::purgeAll(); // w3tc stub throws; the others must still run.
-		$this->assertEqualsCanonicalizing( [ 'rocket', 'w3tc', 'wpsc', 'sg' ], $GLOBALS['i2w_purge_calls'] );
-		$this->assertSame( 1, $spy );
+		CachePurger::purgeAll();
+		$this->assertSame( [ 'a', 'c' ], $ran );
 		$this->assertSame( 1, $done );
 		$this->assertSame( 1, Generation::current() );
 	}
 
-	public function test_missing_cache_plugins_ok(): void {
+	public function test_none_available_is_fine(): void {
+		add_filter( 'i2w_cache_purgers', '__return_empty_array' );
 		CachePurger::purgeAll();
 		$this->assertSame( 1, Generation::current() );
+	}
+
+	public function test_default_list_fires_the_action_based_purges(): void {
+		$spy = 0;
+		add_action(
+			'litespeed_purge_all',
+			static function () use ( &$spy ): void {
+				++$spy;
+			}
+		);
+		CachePurger::purgeAll();
+		$this->assertSame( 1, $spy );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_default_list_calls_a_real_function_when_it_exists(): void {
+		eval( 'function rocket_clean_domain() { $GLOBALS["i2w_purge_calls"][] = "rocket"; }' ); // phpcs:ignore Squiz.PHP.Eval
+		$GLOBALS['i2w_purge_calls'] = [];
+		CachePurger::purgeAll();
+		$this->assertSame( [ 'rocket' ], $GLOBALS['i2w_purge_calls'] );
 	}
 
 	public function test_throttled_purge_schedules_one_trailing_event(): void {
@@ -102,7 +125,13 @@ final class CachePurgerTest extends WP_UnitTestCase {
 		CachePurger::maybePurge( false );
 		CachePurger::maybePurge( false );
 		$this->assertSame( $last + CachePurger::THROTTLE, wp_next_scheduled( CachePurger::EVENT ) );
-		$this->assertCount( 1, _get_cron_array() ? array_filter( _get_cron_array(), static fn( $e ) => isset( $e[ CachePurger::EVENT ] ) ) : [] );
+		$cron = _get_cron_array();
+		$this->assertCount( 1, $cron[ $last + CachePurger::THROTTLE ][ CachePurger::EVENT ], 'One event, not duplicated.' );
+		$count = 0;
+		foreach ( $cron as $hooks ) {
+			$count += count( $hooks[ CachePurger::EVENT ] ?? [] );
+		}
+		$this->assertSame( 1, $count );
 		$this->assertSame( 0, Generation::current() );
 		do_action( CachePurger::EVENT );
 		$this->assertSame( 1, Generation::current(), 'The trailing event purges.' );
@@ -116,5 +145,29 @@ final class CachePurgerTest extends WP_UnitTestCase {
 		do_action( 'i2w_batch_done', 1, 0 ); // A single upload ends with an empty queue: still throttled.
 		$this->assertSame( 1, Generation::current() );
 		$this->assertNotFalse( wp_next_scheduled( CachePurger::EVENT ) );
+	}
+
+	public function test_a_purge_cancels_the_pending_trailing_event(): void {
+		update_option( CachePurger::OPTION, time() - 100, false );
+		CachePurger::maybePurge( false );
+		$this->assertNotFalse( wp_next_scheduled( CachePurger::EVENT ) );
+		CachePurger::maybePurge( true );
+		$this->assertFalse( wp_next_scheduled( CachePurger::EVENT ), 'No second purge seconds later.' );
+	}
+
+	public function test_trailing_event_rearms_after_it_fires(): void {
+		update_option( CachePurger::OPTION, time() - 100, false );
+		CachePurger::maybePurge( false );
+		wp_clear_scheduled_hook( CachePurger::EVENT ); // Cron consumed the event...
+		do_action( CachePurger::EVENT ); // ...and ran it.
+		$this->assertFalse( wp_next_scheduled( CachePurger::EVENT ) );
+		CachePurger::maybePurge( false ); // Throttled again, right after.
+		$this->assertNotFalse( wp_next_scheduled( CachePurger::EVENT ) );
+	}
+
+	public function test_a_future_last_purge_time_does_not_block_purging(): void {
+		update_option( CachePurger::OPTION, time() + DAY_IN_SECONDS, false );
+		$this->assertFalse( CachePurger::maybePurge( false ), 'Clamped to now: still throttled, not stuck.' );
+		$this->assertLessThanOrEqual( time() + CachePurger::THROTTLE, (int) wp_next_scheduled( CachePurger::EVENT ) );
 	}
 }

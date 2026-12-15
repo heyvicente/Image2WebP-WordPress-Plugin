@@ -35,7 +35,7 @@ final class CachePurger {
 
 	/** Purges when forced or when THROTTLE seconds have passed; otherwise schedules one trailing purge. */
 	public static function maybePurge( bool $force ): bool {
-		$last = (int) get_option( self::OPTION, 0 );
+		$last = min( (int) get_option( self::OPTION, 0 ), time() ); // Clamp: a clock that went back must not block purges.
 		if ( $force || time() - $last >= self::THROTTLE ) {
 			self::purgeAll();
 			return true;
@@ -52,24 +52,87 @@ final class CachePurger {
 	 */
 	public static function purgeAll(): void {
 		Generation::bump();
+		wp_clear_scheduled_hook( self::EVENT ); // This purge covers anything a pending trailing event would do.
 		update_option( self::OPTION, time(), false );
 		wp_set_option_autoload( self::OPTION, false ); // update_option() may leave the flag of an existing row.
 
 		// Elementor's own CSS cache is deliberately left alone (spec: "where relevant"): our shadow copies
 		// already handle its CSS, and clearing it only forces a costly regeneration.
-		$calls = [
-			'rocket_clean_domain',
-			'w3tc_flush_all',
-			'wp_cache_clear_cache',
-			'sg_cachepress_purge_cache',
-		];
-		foreach ( $calls as $fn ) {
-			if ( function_exists( $fn ) ) {
-				self::guard( static fn() => $fn() );
+		foreach ( self::purgers() as $purger ) {
+			if ( is_callable( $purger ) ) {
+				self::guard( \Closure::fromCallable( $purger ) );
 			}
 		}
-		self::guard( static fn() => do_action( 'litespeed_purge_all' ) );
 		self::guard( static fn() => do_action( 'i2w_purge_caches_done' ) );
+	}
+
+	/**
+	 * Named purge callables; each checks that its cache exists and then purges it. Filterable
+	 * (`i2w_cache_purgers`, name => callable) so tests and hosts can replace the list.
+	 *
+	 * @return array<string, callable>
+	 */
+	public static function purgers(): array {
+		$purgers = [
+			'wp-rocket'       => static function (): void {
+				if ( function_exists( 'rocket_clean_domain' ) ) {
+					rocket_clean_domain();
+				}
+			},
+			'w3-total-cache'  => static function (): void {
+				// Page cache only, so the object cache is not flushed every few minutes.
+				if ( function_exists( 'w3tc_pgcache_flush' ) ) {
+					w3tc_pgcache_flush();
+				} elseif ( function_exists( 'w3tc_flush_all' ) ) {
+					w3tc_flush_all();
+				}
+			},
+			'wp-super-cache'  => static function (): void {
+				if ( function_exists( 'wp_cache_clear_cache' ) ) {
+					wp_cache_clear_cache( is_multisite() ? get_current_blog_id() : 0 );
+				}
+			},
+			'siteground'      => static function (): void {
+				if ( function_exists( 'sg_cachepress_purge_everything' ) ) {
+					sg_cachepress_purge_everything();
+				} elseif ( function_exists( 'sg_cachepress_purge_cache' ) ) {
+					sg_cachepress_purge_cache();
+				}
+			},
+			'litespeed'       => static function (): void {
+				do_action( 'litespeed_purge_all' );
+			},
+			'nginx-helper'    => static function (): void {
+				do_action( 'rt_nginx_helper_purge_all' );
+			},
+			'breeze'          => static function (): void {
+				do_action( 'breeze_clear_all_cache' );
+			},
+			'wp-fastest-cache' => static function (): void {
+				if ( function_exists( 'wpfc_clear_all_cache' ) ) {
+					wpfc_clear_all_cache( true );
+				}
+			},
+			'hummingbird'     => static function (): void {
+				do_action( 'wphb_clear_page_cache' );
+			},
+			'cache-enabler'   => static function (): void {
+				do_action( 'cache_enabler_clear_complete_cache' );
+			},
+			'wp-engine'       => static function (): void {
+				if ( class_exists( 'WpeCommon' ) && method_exists( 'WpeCommon', 'purge_varnish_cache' ) ) {
+					\WpeCommon::purge_varnish_cache();
+				}
+			},
+			'kinsta'          => static function (): void {
+				$kinsta = $GLOBALS['kinsta_cache']->kinsta_cache_purge ?? null;
+				if ( is_object( $kinsta ) && method_exists( $kinsta, 'purge_complete_caches' ) ) {
+					$kinsta->purge_complete_caches();
+				}
+			},
+		];
+		$filtered = apply_filters( 'i2w_cache_purgers', $purgers );
+		return is_array( $filtered ) ? $filtered : [];
 	}
 
 	/** One broken cache plugin must not stop the others or fatal cron. */
