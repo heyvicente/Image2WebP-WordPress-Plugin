@@ -9,7 +9,7 @@ use Image2WebP\Format;
 /**
  * Deterministic encoder: encode() writes the quality into the file, and luma() of that
  * file is the source luma plus noise that shrinks as quality rises. With the default
- * noise step SSIM crosses the target exactly between q=62 and q=63.
+ * noise step SSIM crosses the target at a quality inside the tuning range.
  */
 final class FakeEncoder implements Encoder {
 

@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Image2WebP\Tests\Unit\Conversion;
 
 use Image2WebP\Conversion\QualityTuner;
+use Image2WebP\Conversion\Ssim;
 use Image2WebP\Conversion\Tuning;
 use Image2WebP\Format;
 use Image2WebP\Tests\Unit\Fakes\FakeEncoder;
@@ -37,7 +38,22 @@ final class QualityTunerTest extends TestCase {
 	}
 
 	public function test_finds_lowest_passing_quality(): void {
-		$this->assertSame( 63, $this->tuner()->tune( $this->src, Format::Webp ) );
+		// Brute force: the lowest quality in range whose SSIM meets the target.
+		$expected = Tuning::WEBP_MAX;
+		$ref      = FakeEncoder::source();
+		for ( $q = Tuning::WEBP_MIN; $q <= Tuning::WEBP_MAX; $q++ ) {
+			$file = $this->dir . '/brute.q';
+			file_put_contents( $file, (string) $q );
+			[ $out ] = $this->fake->luma( $file, Tuning::LUMA_WIDTH );
+			unlink( $file );
+			if ( Ssim::compare( $ref, $out, FakeEncoder::SIDE, FakeEncoder::SIDE ) >= Tuning::SSIM_TARGET ) {
+				$expected = $q;
+				break;
+			}
+		}
+		$this->assertGreaterThan( Tuning::WEBP_MIN, $expected );
+		$this->assertLessThan( Tuning::WEBP_MAX, $expected );
+		$this->assertSame( $expected, $this->tuner()->tune( $this->src, Format::Webp ) );
 	}
 
 	public function test_never_exceeds_max_encodes(): void {
