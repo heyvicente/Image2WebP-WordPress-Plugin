@@ -22,8 +22,13 @@ final class Settings {
 		return 'gentle' === get_option( self::MODE, 'normal' ) ? 'gentle' : 'normal';
 	}
 
+	/**
+	 * Read from the autoloaded options only, so a site that never touched the setting costs no database
+	 * query on every page (get_option() would look a missing row up). setAvif() always stores it autoloaded.
+	 */
 	public function avif(): bool {
-		return (bool) get_option( self::AVIF, false );
+		$all = wp_load_alloptions();
+		return isset( $all[ self::AVIF ] ) && (bool) maybe_unserialize( $all[ self::AVIF ] );
 	}
 
 	public function paused(): bool {
@@ -35,7 +40,7 @@ final class Settings {
 	}
 
 	public function setAvif( bool $on ): void {
-		update_option( self::AVIF, $on ? '1' : '' );
+		update_option( self::AVIF, $on ? '1' : '', true ); // Autoloaded: the front end reads it on every page.
 	}
 
 	public function setPaused( bool $paused ): void {

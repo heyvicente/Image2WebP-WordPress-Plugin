@@ -151,6 +151,11 @@ final class Plugin {
 			static fn( string $url ): bool => (bool) apply_filters( 'i2w_skip_url', false, $url )
 		);
 		$pipeline = new Delivery\Pipeline( new Delivery\Exclusions() );
+		// AVIF markup first (priority 20), so the WebP stage then swaps the URLs it leaves behind. Both reads
+		// are of options WordPress has already loaded with the autoloaded set: no database query.
+		if ( ( new Settings() )->avif() && Capabilities::cached()->supports( Format::Avif ) ) {
+			$pipeline->add( new Delivery\AvifStage( $resolver, $rewriter ), 20 );
+		}
 		$pipeline->add( new Delivery\WebpStage( $rewriter ), 30 );
 		return $pipeline;
 	}

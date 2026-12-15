@@ -166,6 +166,39 @@ final class OutputBufferTest extends WP_UnitTestCase {
 		$this->assertStringContainsString( 'noquery.jpg.webp', $html );
 	}
 
+	public function test_avif_on_wraps_images_with_no_database_queries(): void {
+		global $wpdb;
+		if ( ! \Image2WebP\Encoder\Capabilities::cached()->supports( \Image2WebP\Format::Avif ) ) {
+			$this->markTestSkipped( 'This server cannot write AVIF.' );
+		}
+		$img = $this->makeConvertedImage( 'avifquery.jpg', true );
+		( new \Image2WebP\Settings() )->setAvif( true );
+		$this->go_to( '/' );
+		wp_get_upload_dir();
+		$before = $wpdb->num_queries;
+		$html   = $this->render( '<html><body><img src="' . $img . '" srcset="' . $img . ' 300w" sizes="100vw"><div style="background-image:url(' . $img . ')"></div></body></html>' );
+		$this->assertSame( $before, $wpdb->num_queries );
+		$this->assertStringContainsString( '<picture><source type="image/avif" srcset="' . $img . '.avif 300w" sizes="100vw"><img src="' . $img . '.webp"', $html );
+		$this->assertStringContainsString( ';background-image:image-set(', $html );
+	}
+
+	public function test_avif_off_adds_no_picture_markup(): void {
+		$img = $this->makeConvertedImage( 'avifoff.jpg', true );
+		( new \Image2WebP\Settings() )->setAvif( false );
+		$html = $this->render( '<html><body><img src="' . $img . '"></body></html>' );
+		$this->assertStringNotContainsString( '<picture', $html );
+		$this->assertStringContainsString( 'avifoff.jpg.webp', $html );
+	}
+
+	public function test_avif_option_is_autoloaded(): void {
+		( new \Image2WebP\Settings() )->setAvif( true );
+		wp_cache_delete( 'alloptions', 'options' );
+		$this->assertArrayHasKey( \Image2WebP\Settings::AVIF, wp_load_alloptions( true ) );
+		( new \Image2WebP\Settings() )->setAvif( false );
+		wp_cache_delete( 'alloptions', 'options' );
+		$this->assertArrayHasKey( \Image2WebP\Settings::AVIF, wp_load_alloptions( true ), 'Off is stored as a value too, so the read is a cache hit.' );
+	}
+
 	public function test_skip_url_filter_keeps_chosen_urls_and_memo_stays_correct(): void {
 		$keep = $this->makeConvertedImage( 'keep-me.jpg' );
 		$swap = $this->makeConvertedImage( 'swap-me.jpg' );
@@ -267,13 +300,17 @@ final class OutputBufferTest extends WP_UnitTestCase {
 	}
 
 	/** Creates uploads/i2w-test/$name and its .webp sibling; returns the file URL. */
-	private function makeConvertedImage( string $name ): string {
+	private function makeConvertedImage( string $name, bool $avif = false ): string {
 		$u   = wp_get_upload_dir();
 		$dir = $u['basedir'] . '/i2w-test';
 		wp_mkdir_p( $dir );
 		file_put_contents( $dir . '/' . $name, 'x' );
 		file_put_contents( $dir . '/' . $name . '.webp', 'x' );
 		array_push( $this->cleanup, $dir, $dir . '/' . $name, $dir . '/' . $name . '.webp' );
+		if ( $avif ) {
+			file_put_contents( $dir . '/' . $name . '.avif', 'x' );
+			$this->cleanup[] = $dir . '/' . $name . '.avif';
+		}
 		return $u['baseurl'] . '/i2w-test/' . $name;
 	}
 

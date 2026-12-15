@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Image2WebP\Tests\Unit\Delivery;
 
+use Image2WebP\Delivery\AvifStage;
 use Image2WebP\Delivery\Exclusions;
 use Image2WebP\Delivery\Pipeline;
 use Image2WebP\Delivery\SiblingResolver;
@@ -35,6 +36,16 @@ final class PerformanceTest extends TestCase {
 	}
 
 	public function test_fifty_image_page_under_5ms_median(): void {
+		$this->run_fifty( false );
+	}
+
+	public function test_fifty_image_page_with_avif_under_5ms_median(): void {
+		$out = $this->run_fifty( true );
+		$this->assertGreaterThanOrEqual( 40, substr_count( $out, '<picture><source type="image/avif"' ), 'Every content image is wrapped.' );
+		$this->assertGreaterThanOrEqual( 50, substr_count( $out, 'image-set(' ), 'Inline backgrounds get image-set.' );
+	}
+
+	private function run_fifty( bool $avif ): string {
 		$html = (string) file_get_contents( dirname( __DIR__, 2 ) . '/fixtures/pages/fifty-images.html' );
 		$this->assertGreaterThan( 120000, strlen( $html ), 'The fixture should be a realistic ~150 KB page.' );
 
@@ -47,6 +58,9 @@ final class PerformanceTest extends TestCase {
 		foreach ( $files as $rel ) {
 			file_put_contents( $this->root . '/uploads/' . $rel, 'x' );
 			file_put_contents( $this->root . '/uploads/' . $rel . '.webp', 'x' );
+			if ( $avif ) {
+				file_put_contents( $this->root . '/uploads/' . $rel . '.avif', 'x' );
+			}
 		}
 
 		$filter = static fn( string $url ) => false; // Stands in for apply_filters( 'i2w_skip_url' ): one call per URL.
@@ -57,18 +71,23 @@ final class PerformanceTest extends TestCase {
 			$t        = hrtime( true );
 			$resolver = new SiblingResolver( self::BASE, $this->root . '/uploads' );
 			$pipeline = new Pipeline( new Exclusions() );
-			$pipeline->add( new WebpStage( new UrlRewriter( $resolver, self::BASE, static fn( string $url ): bool => (bool) $filter( $url ) ) ), 30 );
+			$rewriter = new UrlRewriter( $resolver, self::BASE, static fn( string $url ): bool => (bool) $filter( $url ) );
+			if ( $avif ) {
+				$pipeline->add( new AvifStage( $resolver, $rewriter ), 20 );
+			}
+			$pipeline->add( new WebpStage( $rewriter ), 30 );
 			$out      = $pipeline->process( $html );
 			$times[]  = ( hrtime( true ) - $t ) / 1e6;
 		}
 		sort( $times );
 		$median = ( $times[24] + $times[25] ) / 2;
 		if ( false !== getenv( 'I2W_PERF_VERBOSE' ) ) {
-			fwrite( STDERR, sprintf( "\n[perf] fifty-images median %.2f ms (min %.2f, max %.2f), %d bytes\n", $median, $times[0], $times[49], strlen( $html ) ) );
+			fwrite( STDERR, sprintf( "\n[perf] fifty-images%s median %.2f ms (min %.2f, max %.2f), %d bytes\n", $avif ? ' +AVIF' : '', $median, $times[0], $times[49], strlen( $html ) ) );
 		}
 
 		$this->assertGreaterThan( 200, substr_count( $out, '.webp' ), 'The work was really done.' );
 		$this->assertStringContainsString( 'content="' . self::BASE . '/2026/12/photo-00.jpg"', $out, 'og:image stays as it was.' );
 		$this->assertLessThan( 5.0, $median );
+		return $out;
 	}
 }
