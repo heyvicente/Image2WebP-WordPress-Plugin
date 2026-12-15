@@ -18,12 +18,15 @@ final class GitHubUpdaterTest extends WP_UnitTestCase {
 	public function set_up(): void {
 		parent::set_up();
 		delete_site_transient( GitHubUpdater::CACHE );
+		delete_site_transient( GitHubUpdater::LAST );
 		delete_site_transient( 'update_plugins' );
 		$this->calls = [];
 	}
 
 	public function tear_down(): void {
+		unset( $_GET['force-check'], $GLOBALS['wp_filesystem'] );
 		delete_site_transient( GitHubUpdater::CACHE );
+		delete_site_transient( GitHubUpdater::LAST );
 		delete_site_transient( 'update_plugins' );
 		wp_cache_delete( 'plugins', 'plugins' );
 		parent::tear_down();
@@ -177,6 +180,16 @@ final class GitHubUpdaterTest extends WP_UnitTestCase {
 			'not a version'        => [ [ 'version' => '0.2.0<script>' ] ],
 			'bad requires_php'     => [ [ 'requires_php' => 'latest' ] ],
 			'missing package'      => [ [ 'package' => '' ] ],
+			'dot segments'         => [ [ 'package' => 'https://github.com/heyvicente/Image2WebP-WordPress-Plugin/releases/download/../../../../evil/repo/releases/download/v0.2.0/image2webp.zip' ] ],
+			'encoded dot segments' => [ [ 'package' => 'https://github.com/heyvicente/Image2WebP-WordPress-Plugin/releases/download/%2e%2e/%2e%2e/%2e%2e/%2e%2e/evil/repo/releases/download/v0.2.0/image2webp.zip' ] ],
+			'query string'         => [ [ 'package' => self::PACKAGE . '?redirect=https://evil.example' ] ],
+			'fragment'             => [ [ 'package' => self::PACKAGE . '#x' ] ],
+			'asset host'           => [ [ 'package' => 'https://objects.githubusercontent.com/github-production-release-asset/OTHER/image2webp.zip' ] ],
+			'release asset host'   => [ [ 'package' => 'https://release-assets.githubusercontent.com/x/image2webp.zip' ] ],
+			'port'                 => [ [ 'package' => 'https://github.com:443/heyvicente/Image2WebP-WordPress-Plugin/releases/download/v0.2.0/image2webp.zip' ] ],
+			'other file name'      => [ [ 'package' => 'https://github.com/heyvicente/Image2WebP-WordPress-Plugin/releases/download/v0.2.0/other.zip' ] ],
+			'version mismatch'     => [ [ 'version' => '0.3.0' ] ],
+			'trailing newline'     => [ [ 'version' => "0.2.0\n" ] ],
 		];
 	}
 
@@ -188,13 +201,52 @@ final class GitHubUpdaterTest extends WP_UnitTestCase {
 		$this->assertFalse( $update );
 	}
 
-	public function test_accepts_github_asset_hosts(): void {
-		foreach ( [ 'objects.githubusercontent.com', 'release-assets.githubusercontent.com' ] as $host ) {
-			delete_site_transient( GitHubUpdater::CACHE );
-			$update = $this->updater( '0.1.0', $this->manifest( [ 'package' => "https://$host/x/image2webp.zip" ] ) )
-				->filterUpdate( false, $this->pluginData( '0.1.0' ), self::FILE, [] );
-			$this->assertSame( "https://$host/x/image2webp.zip", $update['package'] );
-		}
+	public function test_failure_falls_back_to_last_good_manifest(): void {
+		$this->updater( '0.1.0' )->filterUpdate( false, $this->pluginData( '0.1.0' ), self::FILE, [] );
+		delete_site_transient( GitHubUpdater::CACHE ); // 12 h later.
+
+		$update = $this->updater( '0.1.0', new WP_Error( 'down', 'down' ) )
+			->filterUpdate( false, $this->pluginData( '0.1.0' ), self::FILE, [] );
+
+		$this->assertSame( '0.2.0', $update['version'], 'A pending update does not vanish while GitHub is down.' );
+		$this->assertCount( 2, $this->calls );
+		$this->assertArrayNotHasKey( '_site_transient_' . GitHubUpdater::LAST, wp_load_alloptions() );
+	}
+
+	public function test_force_check_forgets_the_cache(): void {
+		$updater = $this->updater( '0.1.0' );
+		$updater->filterUpdate( false, $this->pluginData( '0.1.0' ), self::FILE, [] );
+
+		$updater->onForceCheck();
+		$this->assertNotFalse( get_site_transient( GitHubUpdater::CACHE ), 'Plain visits to the Updates screen keep it.' );
+
+		$_GET['force-check'] = '1';
+		$updater->onForceCheck();
+		$this->assertFalse( get_site_transient( GitHubUpdater::CACHE ) );
+	}
+
+	public function test_updating_this_plugin_forgets_the_cache(): void {
+		$updater = $this->updater( '0.1.0' );
+		$updater->filterUpdate( false, $this->pluginData( '0.1.0' ), self::FILE, [] );
+
+		$updater->onUpgraded( null, [ 'type' => 'plugin', 'plugins' => [ 'other/other.php' ] ] );
+		$this->assertNotFalse( get_site_transient( GitHubUpdater::CACHE ) );
+
+		$updater->onUpgraded( null, [ 'type' => 'plugin', 'plugins' => [ 'other/other.php', self::FILE ] ] );
+		$this->assertFalse( get_site_transient( GitHubUpdater::CACHE ) );
+
+		set_site_transient( GitHubUpdater::CACHE, [ 'manifest' => null ], HOUR_IN_SECONDS );
+		$updater->onUpgraded( null, [ 'type' => 'plugin', 'plugin' => self::FILE ] );
+		$this->assertFalse( get_site_transient( GitHubUpdater::CACHE ) );
+	}
+
+	public function test_cleanup_removes_both_caches(): void {
+		$this->updater( '0.1.0' )->filterUpdate( false, $this->pluginData( '0.1.0' ), self::FILE, [] );
+
+		\Image2WebP\Cleanup::run( PHP_INT_MAX );
+
+		$this->assertFalse( get_site_transient( GitHubUpdater::CACHE ) );
+		$this->assertFalse( get_site_transient( GitHubUpdater::LAST ) );
 	}
 
 	public function test_plugins_api_details(): void {
@@ -243,6 +295,53 @@ final class GitHubUpdaterTest extends WP_UnitTestCase {
 		$this->assertDirectoryExists( $base . '/image2webp-main' );
 		$this->assertSame( $base . '/other/', $updater->fixSourceFolder( $base . '/other/', $base, null, [ 'plugin' => 'other/other.php' ] ) );
 		rmdir( $base . '/image2webp-main' );
+		rmdir( $base );
+	}
+
+	public function test_renames_with_the_wordpress_filesystem_when_available(): void {
+		require_once ABSPATH . 'wp-admin/includes/file.php';
+		require_once ABSPATH . 'wp-admin/includes/class-wp-filesystem-base.php';
+		require_once ABSPATH . 'wp-admin/includes/class-wp-filesystem-direct.php';
+		$moves = [];
+		$GLOBALS['wp_filesystem'] = new class( $moves ) extends \WP_Filesystem_Direct {
+			public function __construct( public array &$moves ) {
+				parent::__construct( null );
+			}
+			public function move( $source, $destination, $overwrite = false ) {
+				$this->moves[] = [ $source, $destination ];
+				return parent::move( $source, $destination, $overwrite );
+			}
+		};
+		$base = get_temp_dir() . 'i2w-upgrade-' . wp_generate_password( 6, false );
+		mkdir( $base . '/image2webp', 0777, true );
+
+		$source = $this->updater( '0.1.0', [], 200, 'image2webp-main/image2webp.php' )
+			->fixSourceFolder( $base . '/image2webp/', $base, null, [ 'plugin' => 'image2webp-main/image2webp.php' ] );
+
+		$this->assertSame( $base . '/image2webp-main/', $source );
+		$this->assertSame( [ [ $base . '/image2webp', $base . '/image2webp-main' ] ], $moves );
+		$this->assertDirectoryExists( $base . '/image2webp-main' );
+		rmdir( $base . '/image2webp-main' );
+		rmdir( $base );
+	}
+
+	public function test_source_folder_passes_errors_and_odd_packages_through(): void {
+		$updater = $this->updater( '0.1.0', [], 200, 'image2webp-main/image2webp.php' );
+		$extra   = [ 'plugin' => 'image2webp-main/image2webp.php' ];
+		$error   = new WP_Error( 'incompatible_archive', 'bad zip' );
+
+		$this->assertSame( $error, $updater->fixSourceFolder( $error, '/tmp/upgrade/x', null, $extra ) );
+
+		// Several root folders: core passes the unpack folder itself as the source.
+		$base = get_temp_dir() . 'i2w-upgrade-' . wp_generate_password( 6, false );
+		mkdir( $base . '/a', 0777, true );
+		mkdir( $base . '/b' );
+		$this->assertSame( $base . '/', $updater->fixSourceFolder( $base . '/', $base, null, $extra ) );
+		$this->assertDirectoryExists( $base . '/a' );
+		$this->assertDirectoryExists( $base . '/b' );
+		$this->assertDirectoryDoesNotExist( $base . '/image2webp-main' );
+		rmdir( $base . '/a' );
+		rmdir( $base . '/b' );
 		rmdir( $base );
 	}
 

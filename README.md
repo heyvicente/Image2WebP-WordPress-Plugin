@@ -37,7 +37,7 @@ That's it. Conversion starts by itself. You can watch progress under **Media →
 
 Image2WebP isn't in the WordPress.org plugin directory. It updates from its GitHub releases instead, and that works just like any other plugin. When a new version is out, you'll see the usual "update available" notice on your Plugins screen. Click **Update now** (or turn on auto-updates). **View details** shows what the new version needs and links to the list of changes.
 
-Your site checks GitHub about twice a day, at the same time WordPress checks for its own updates, never while visitors browse. If GitHub can't be reached, nothing breaks. The site tries again an hour later.
+Your site checks GitHub about twice a day, at the same time WordPress checks for its own updates, never while visitors browse. If GitHub can't be reached, nothing breaks: an update that was already waiting stays on offer, and the site asks GitHub again an hour later. Clicking **Check again** on the **Dashboard → Updates** screen asks GitHub straight away.
 
 If a new version needs a newer PHP or WordPress than your site has, WordPress tells you so and won't install it.
 

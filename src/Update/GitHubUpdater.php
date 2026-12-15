@@ -7,7 +7,7 @@
  * class answers that filter (and `plugins_api`, for the "View details" box) from a small manifest.json
  * attached to the latest release. The manifest is only fetched inside those filters, never on visitor
  * requests, and both successes and failures are cached so GitHub is asked at most every 12 h (1 h after
- * a failure).
+ * a failure). The last good manifest is kept, so a pending update does not vanish while GitHub is down.
  *
  * @package Image2WebP
  */
@@ -28,10 +28,17 @@ final class GitHubUpdater {
 	private const TTL      = 12 * HOUR_IN_SECONDS;
 	private const FAIL_TTL = HOUR_IN_SECONDS;
 
-	/** Hosts a release zip may be downloaded from (github.com redirects to the asset hosts). */
-	private const PACKAGE_HOSTS = [ 'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com' ];
+	/** Site transient (no expiry) holding the last manifest that validated, used while GitHub is unreachable. */
+	public const LAST = 'i2w_update_manifest_last';
 
-	private const VERSION = '/^\d+(\.\d+){0,3}$/';
+	/**
+	 * The only package URL accepted: this repository's release asset, exactly as bin/build-manifest.php
+	 * writes it. No query, fragment, port, userinfo or dot segments can match. Core follows GitHub's own
+	 * redirect to its asset host when downloading.
+	 */
+	private const PACKAGE = '~^https://github\.com/heyvicente/Image2WebP-WordPress-Plugin/releases/download/v(\d+(?:\.\d+){0,3})/image2webp\.zip\z~';
+
+	private const VERSION = '/^\d+(\.\d+){0,3}\z/';
 
 	/** Directory name of the installed plugin; WordPress uses it as the slug. */
 	private string $slug;
@@ -55,6 +62,37 @@ final class GitHubUpdater {
 		add_filter( 'update_plugins_' . $host, [ $this, 'filterUpdate' ], 10, 4 );
 		add_filter( 'plugins_api', [ $this, 'filterPluginsApi' ], 10, 3 );
 		add_filter( 'upgrader_source_selection', [ $this, 'fixSourceFolder' ], 10, 4 );
+		// Before core's own wp_update_plugins (priority 10) on the same hook.
+		add_action( 'load-update-core.php', [ $this, 'onForceCheck' ], 5 );
+		add_action( 'upgrader_process_complete', [ $this, 'onUpgraded' ], 10, 2 );
+	}
+
+	/** Updates screen "Check again" (`?force-check=1`): ask GitHub afresh too. */
+	public function onForceCheck(): void {
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- only forgets a cache, like core's own force-check.
+		if ( ! empty( $_GET['force-check'] ) ) {
+			delete_site_transient( self::CACHE );
+		}
+	}
+
+	/**
+	 * After this plugin was updated, forget the cached manifest so the next check starts fresh.
+	 *
+	 * @param mixed $upgrader   The upgrader (unused).
+	 * @param mixed $hook_extra Details: `type`, and `plugin` or `plugins`.
+	 */
+	public function onUpgraded( mixed $upgrader, mixed $hook_extra ): void {
+		unset( $upgrader );
+		if ( ! is_array( $hook_extra ) || 'plugin' !== ( $hook_extra['type'] ?? null ) ) {
+			return;
+		}
+		$plugins = (array) ( $hook_extra['plugins'] ?? [] );
+		if ( isset( $hook_extra['plugin'] ) ) {
+			$plugins[] = $hook_extra['plugin'];
+		}
+		if ( in_array( $this->pluginFile, $plugins, true ) ) {
+			delete_site_transient( self::CACHE );
+		}
 	}
 
 	/**
@@ -126,6 +164,8 @@ final class GitHubUpdater {
 	/**
 	 * `upgrader_source_selection`: the release zip unpacks to image2webp/. When this copy lives in a folder
 	 * with another name, rename the unpacked folder so the update replaces it and the plugin stays active.
+	 * Anything unexpected (an earlier WP_Error, or a package with several root folders, where core passes
+	 * the unpack folder itself) is passed through unchanged.
 	 *
 	 * @param mixed $source        Unpacked folder (with a trailing slash).
 	 * @param mixed $remote_source Folder the package was unpacked into.
@@ -139,28 +179,46 @@ final class GitHubUpdater {
 			|| ( $hook_extra['plugin'] ?? null ) !== $this->pluginFile ) {
 			return $source;
 		}
+		$from   = untrailingslashit( $source );
 		$wanted = trailingslashit( $remote_source ) . $this->slug . '/';
-		if ( untrailingslashit( $source ) === untrailingslashit( $wanted ) ) {
+		if ( $from === untrailingslashit( $remote_source ) || $from === untrailingslashit( $wanted ) ) {
 			return $source;
 		}
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- same filesystem, inside the upgrade folder.
-		return @rename( untrailingslashit( $source ), untrailingslashit( $wanted ) ) ? $wanted : $source; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		global $wp_filesystem;
+		if ( is_object( $wp_filesystem ) && method_exists( $wp_filesystem, 'move' ) ) {
+			$moved = (bool) $wp_filesystem->move( $from, untrailingslashit( $wanted ) );
+		} else {
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- fallback when core has no filesystem set up.
+			$moved = @rename( $from, untrailingslashit( $wanted ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		}
+		return $moved ? $wanted : $source;
 	}
 
 	/**
-	 * The validated manifest of the latest release, or null when unavailable.
+	 * The validated manifest of the latest release; the last good one while GitHub fails; null when neither.
 	 *
 	 * @return array{version: string, requires: string, requires_php: string, tested: string, package: string}|null
 	 */
 	private function manifest(): ?array {
 		$cached = get_site_transient( self::CACHE );
 		if ( is_array( $cached ) && array_key_exists( 'manifest', $cached ) ) {
-			return is_array( $cached['manifest'] ) ? $cached['manifest'] : null;
+			$manifest = is_array( $cached['manifest'] ) ? $cached['manifest'] : null;
+		} else {
+			$manifest = $this->fetch();
+			set_site_transient( self::CACHE, [ 'manifest' => $manifest ], null === $manifest ? self::FAIL_TTL : self::TTL );
+			if ( null !== $manifest ) {
+				set_site_transient( self::LAST, $manifest );
+				if ( ! is_multisite() ) {
+					// No expiry would make it autoloaded; it is only read during update checks.
+					wp_set_option_autoload( '_site_transient_' . self::LAST, false );
+				}
+			}
 		}
-
-		$manifest = $this->fetch();
-		set_site_transient( self::CACHE, [ 'manifest' => $manifest ], null === $manifest ? self::FAIL_TTL : self::TTL );
-		return $manifest;
+		if ( null !== $manifest ) {
+			return $manifest;
+		}
+		$last = get_site_transient( self::LAST );
+		return is_array( $last ) ? self::validate( $last ) : null;
 	}
 
 	/** @return array{version: string, requires: string, requires_php: string, tested: string, package: string}|null */
@@ -182,8 +240,8 @@ final class GitHubUpdater {
 	}
 
 	/**
-	 * Strict check of a downloaded manifest: version strings only, and a package that is an https URL on
-	 * GitHub (for github.com itself, this repository's release downloads).
+	 * Strict check of a downloaded manifest: version strings only, and a package that is exactly this
+	 * repository's release zip for that same version.
 	 *
 	 * @param array<mixed> $data Decoded manifest.
 	 * @return array{version: string, requires: string, requires_php: string, tested: string, package: string}|null
@@ -200,25 +258,10 @@ final class GitHubUpdater {
 		}
 
 		$package = $data['package'] ?? null;
-		if ( ! is_string( $package ) || ! self::isGitHubPackage( $package ) ) {
+		if ( ! is_string( $package ) || ! preg_match( self::PACKAGE, $package, $m ) || $m[1] !== $out['version'] ) {
 			return null;
 		}
 		$out['package'] = $package;
 		return $out;
-	}
-
-	private static function isGitHubPackage( string $url ): bool {
-		$parts = wp_parse_url( $url );
-		if ( ! is_array( $parts ) || 'https' !== ( $parts['scheme'] ?? '' ) || isset( $parts['user'] ) || isset( $parts['pass'] ) || isset( $parts['port'] ) ) {
-			return false;
-		}
-		$host = strtolower( (string) ( $parts['host'] ?? '' ) );
-		if ( ! in_array( $host, self::PACKAGE_HOSTS, true ) ) {
-			return false;
-		}
-		if ( 'github.com' === $host ) {
-			return str_starts_with( strtolower( (string) ( $parts['path'] ?? '' ) ), strtolower( '/' . self::REPO . '/releases/download/' ) );
-		}
-		return true;
 	}
 }

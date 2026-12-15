@@ -1,4 +1,4 @@
-# The release zip is `git archive` of a tag: only image2webp.php, uninstall.php, src/ and README.md ship.
+# The release zip is `git archive` of a tag: only image2webp.php, uninstall.php, src/, README.md and LICENSE ship.
 # bin/check-release-zip.sh fails CI if anything else slips in.
 /tests/ export-ignore
 /docs/ export-ignore

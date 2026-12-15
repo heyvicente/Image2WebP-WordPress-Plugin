@@ -16,6 +16,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Tag matches the plugin version
         env:
           TAG: ${{ github.ref_name }}
@@ -36,6 +38,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Build manifest.json
         env:
           TAG: ${{ github.ref_name }}

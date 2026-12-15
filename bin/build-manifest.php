@@ -36,7 +36,7 @@ function i2w_build_manifest( string $plugin_file, ?string $tag = null ): array {
 	$constant     = preg_match( "/define\(\s*'I2W_VERSION',\s*'([^']+)'\s*\)/", $src, $m ) ? $m[1] : null;
 
 	foreach ( [ 'Version' => $version, 'Requires at least' => $requires, 'Requires PHP' => $requires_php ] as $name => $value ) {
-		if ( null === $value || ! preg_match( '/^\d+(\.\d+){0,3}$/', $value ) ) {
+		if ( null === $value || ! preg_match( '/^\d+(\.\d+){0,3}\z/', $value ) ) {
 			throw new RuntimeException( "Missing or invalid \"$name\" in the plugin header." );
 		}
 	}
