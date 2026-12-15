@@ -7,6 +7,7 @@ use Image2WebP\Delivery\AvifStage;
 use Image2WebP\Delivery\Exclusions;
 use Image2WebP\Delivery\Pipeline;
 use Image2WebP\Delivery\SiblingResolver;
+use Image2WebP\Delivery\StylesheetShadow;
 use Image2WebP\Delivery\UrlRewriter;
 use Image2WebP\Delivery\WebpStage;
 use PHPUnit\Framework\TestCase;
@@ -43,6 +44,54 @@ final class PerformanceTest extends TestCase {
 		$out = $this->run_fifty( true );
 		$this->assertGreaterThanOrEqual( 40, substr_count( $out, '<picture style="display:contents"><source type="image/avif"' ), 'Every content image is wrapped.' );
 		$this->assertGreaterThanOrEqual( 50, substr_count( $out, 'image-set(' ), 'Inline backgrounds get image-set.' );
+	}
+
+	public function test_ten_warm_stylesheet_links_cost_under_1ms(): void {
+		$html = (string) file_get_contents( dirname( __DIR__, 2 ) . '/fixtures/pages/fifty-images.html' );
+		$base = 'https://ex.test/wp-content';
+		$dir  = $this->root . '/wp-content';
+		mkdir( $dir . '/uploads/css', 0777, true );
+		mkdir( $dir . '/uploads/image2webp/css', 0777, true );
+		file_put_contents( $dir . '/uploads/a.jpg', 'x' );
+		file_put_contents( $dir . '/uploads/a.jpg.webp', 'x' );
+		$links = '';
+		for ( $i = 0; $i < 10; $i++ ) {
+			$body = 0 === $i % 2 ? '.a{color:red}/*' . $i . '*/' : '.a{background:url(../a.jpg)}/*' . $i . '*/';
+			file_put_contents( $dir . '/uploads/css/s' . $i . '.css', $body );
+			$links .= '<link rel="stylesheet" id="s' . $i . '" href="' . $base . '/uploads/css/s' . $i . '.css?ver=1.2" media="all">';
+		}
+		$html  = str_replace( '</head>', $links . '</head>', $html );
+		$make  = fn() => new StylesheetShadow(
+			new UrlRewriter( new SiblingResolver( $base . '/uploads', $dir . '/uploads' ), $base . '/uploads' ),
+			$base,
+			$dir,
+			$dir . '/uploads/image2webp/css',
+			$base . '/uploads/image2webp/css',
+			static fn(): int => 0
+		);
+		for ( $i = 0; $i < 4; $i++ ) { // Cold: three new stylesheets per request.
+			$make()->apply( $html );
+		}
+		$out = $make()->apply( $html );
+		$this->assertSame( 5, substr_count( $out, '/image2webp/css/' ), 'Warm: shadows and markers are all in place.' );
+
+		$medians = array();
+		for ( $batch = 0; $batch < 3; $batch++ ) {
+			$times = array();
+			for ( $i = 0; $i < 50; $i++ ) {
+				clearstatcache(); // Cold stat cache, as on every visitor request.
+				$t       = hrtime( true );
+				$make()->apply( $html );
+				$times[] = ( hrtime( true ) - $t ) / 1e6;
+			}
+			sort( $times );
+			$medians[] = ( $times[24] + $times[25] ) / 2;
+		}
+		$median = min( $medians );
+		if ( false !== getenv( 'I2W_PERF_VERBOSE' ) ) {
+			fwrite( STDERR, sprintf( "\n[perf] 10 warm stylesheet links in the fifty-images page: median %.3f ms\n", $median ) );
+		}
+		$this->assertLessThan( 1.0, $median );
 	}
 
 	private function run_fifty( bool $avif ): string {
