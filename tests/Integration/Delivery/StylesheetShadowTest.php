@@ -267,6 +267,14 @@ final class StylesheetShadowTest extends WP_UnitTestCase {
 		$this->assertStringContainsString( 'url("' . $this->uploads_url . '/elementor/css/c.png") 1x,url("' . $this->uploads_url . '/i2w-css-test/a.jpg.webp") 2x', $got );
 	}
 
+	public function test_image_set_only_css_is_still_made_absolute(): void {
+		$this->image( 'a.jpg' );
+		$css = '.a{background:image-set("' . $this->uploads_url . '/i2w-css-test/a.jpg" 1x)}.b{background:image-set("b.png" 1x)}';
+		$url = $this->css( 'elementor/css/post-21.css', $css );
+		$got = (string) file_get_contents( $this->shadow_path_from( $this->stage()->apply( '<link rel="stylesheet" href="' . $url . '">' ) ) );
+		$this->assertStringContainsString( 'image-set("' . $this->uploads_url . '/elementor/css/b.png" 1x)', $got );
+	}
+
 	public function test_symlinked_uploads_folder_is_an_allowed_root(): void {
 		$this->image( 'a.jpg' );
 		$ext = sys_get_temp_dir() . '/i2w-ext-' . bin2hex( random_bytes( 4 ) );

@@ -331,7 +331,7 @@ final class StylesheetShadow implements Stage {
 
 	/** Makes every relative url() and @import target absolute, because the copy lives in another folder. */
 	private function absolutize( string $css, string $dirPath ): string {
-		if ( false === stripos( $css, 'url(' ) && false === stripos( $css, '@import' ) ) {
+		if ( false === stripos( $css, 'url(' ) && false === stripos( $css, '@import' ) && false === stripos( $css, 'image-set' ) ) {
 			return $css;
 		}
 		$out = preg_replace_callback(
