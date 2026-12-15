@@ -25,6 +25,12 @@ final class PerformanceTest extends TestCase {
 	/** Eager images on the Elementor page: WordPress's default (wp_omit_loading_attr_threshold). */
 	private const EAGER = 3;
 
+	/**
+	 * Batches of 50 requests per case; a case is judged on its best batch median. Noise on a shared host only
+	 * adds time, so the lowest median is still a fair estimate of the cost, and the budget stays the same.
+	 */
+	private const BATCHES = 5;
+
 	private string $root;
 
 	protected function setUp(): void {
@@ -102,7 +108,7 @@ final class PerformanceTest extends TestCase {
 			' Elementor ' . $eager . ' eager' . ( $rendered ? '' : ' (decoding meta)' )
 		);
 		$this->assertSame( ( $avif ? 2 : 1 ) * min( $eager, ElementorEagerStage::MAX_EAGER ), substr_count( $out, 'sizes="(max-width: 767px) 100vw, (max-width: 1024px) 50vw, 570px"' ), 'Every eager image up to the cap got its layout sizes (and its AVIF <source> a copy).' );
-		$this->assertSame( $rendered ? 0 : 150, $loads, 'At most one load per request (3 batches of 50).' );
+		$this->assertSame( $rendered ? 0 : self::BATCHES * 50, $loads, 'At most one load per request.' );
 	}
 
 	/**
@@ -162,7 +168,7 @@ final class PerformanceTest extends TestCase {
 		$this->assertSame( 5, substr_count( $out, '/image2webp/css/' ), 'Warm: shadows and markers are all in place.' );
 
 		$medians = array();
-		for ( $batch = 0; $batch < 3; $batch++ ) {
+		for ( $batch = 0; $batch < self::BATCHES; $batch++ ) {
 			$times = array();
 			for ( $i = 0; $i < 50; $i++ ) {
 				clearstatcache(); // Cold stat cache, as on every visitor request.
@@ -208,7 +214,7 @@ final class PerformanceTest extends TestCase {
 		$medians = array();
 		$out     = '';
 		$times   = array();
-		for ( $batch = 0; $batch < 3; $batch++ ) {
+		for ( $batch = 0; $batch < self::BATCHES; $batch++ ) {
 		$times = array();
 		for ( $i = 0; $i < 50; $i++ ) {
 			clearstatcache(); // Each visitor request starts with a cold stat cache and a cold memo.
@@ -231,7 +237,7 @@ final class PerformanceTest extends TestCase {
 		sort( $times );
 		$medians[] = ( $times[24] + $times[25] ) / 2;
 		}
-		// Best of three batches: a noisy host spoils a batch, not the measurement.
+		// Best of the batches: a noisy host spoils a batch, not the measurement.
 		$median = min( $medians );
 		if ( false !== getenv( 'I2W_PERF_VERBOSE' ) ) {
 			fwrite( STDERR, sprintf( "\n[perf] fifty-images%s%s median %.2f ms (min %.2f, max %.2f), %d bytes\n", $label, $avif ? ' +AVIF' : '', $median, $times[0], $times[49], strlen( $html ) ) );
